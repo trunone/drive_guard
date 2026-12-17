@@ -209,4 +209,35 @@ class HazardAnalyzerTest {
         val hazardsModified = analyzer.analyze(bmp, listOf(det), speed = 10f, nowMs = 1000L)
         assertTrue(hazardsModified.any { it.key == "gap" && it.severity == Severity.CRITICAL })
     }
+
+    @Test
+    fun testLightClassifierHorizontalPlainGreenOnRightIsNotArrow() {
+        // Standard horizontal 3-lamp head: red left, amber middle, green right.
+        val bmp = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        for (x in 50 until 70) {
+            for (y in 10 until 30) {
+                bmp.setPixel(x, y, Color.GREEN)
+            }
+        }
+        val box = RectF(10f, 10f, 70f, 30f)
+        assertEquals(LightColor.GREEN, LightClassifier.classify(bmp, box))
+    }
+
+    @Test
+    fun testHazardAnalyzerHorizontalGreenOnRightReportsPlainGreen() {
+        val analyzer = HazardAnalyzer()
+        val bmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        for (x in 330 until 355) {
+            for (y in 50 until 80) {
+                bmp.setPixel(x, y, Color.GREEN)
+            }
+        }
+        val tlDet = Det("traffic light", 0.9f, RectF(280f, 50f, 360f, 80f))
+        var hazards: List<Hazard> = emptyList()
+        for (i in 0 until 4) {
+            hazards = analyzer.analyze(bmp, listOf(tlDet), speed = null, nowMs = 1000L + i * 100)
+        }
+        assertTrue(hazards.any { it.key == "green" && it.message == "Green light ahead" })
+        assertTrue(hazards.none { it.key == "green_right" })
+    }
 }

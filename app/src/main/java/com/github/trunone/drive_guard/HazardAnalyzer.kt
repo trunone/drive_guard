@@ -3,6 +3,7 @@ package com.github.trunone.drive_guard
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.RectF
+import com.github.trunone.drive_guard.vision.TrafficLightDetection
 import com.github.trunone.drive_guard.vision.TrafficLightState
 import com.github.trunone.drive_guard.vision.TrafficLightVisionPipeline
 import com.github.trunone.drive_guard.vision.TrafficLightVisionPipeline.Companion.toLightColor
@@ -77,9 +78,19 @@ class HazardAnalyzer(
         var chosenTl: Det? = null
         var stable: LightColor?
 
-        val pipelineResult = visionPipeline?.processFrame(bmp)
-        if (pipelineResult != null && pipelineResult.state != TrafficLightState.UNKNOWN) {
-            stable = pipelineResult.state.toLightColor()
+        val pipeline = visionPipeline
+        if (pipeline != null) {
+            // Two-stage pipeline is authoritative when its models are loaded. Reuse the Stage-1
+            // boxes already present in `dets` instead of running the detector a second time.
+            val tlDetections = dets.filter { it.label == "traffic light" }
+                .map { TrafficLightDetection(it.box, it.score, 0, it.label) }
+            val pipelineResult = pipeline.processDetections(bmp, tlDetections)
+            chosenTl = pipeline.lastDetectionBox?.let { box -> Det("traffic light", 1f, box) }
+            stable = if (pipelineResult != null && pipelineResult.state != TrafficLightState.UNKNOWN) {
+                pipelineResult.state.toLightColor()
+            } else {
+                null // still buffering (needs 3 consistent frames) or no confident state yet
+            }
         } else {
             val tlCandidates = dets.filter { it.label == "traffic light" && cx(it) in 0.05f..0.95f && it.box.centerY() < 0.6f * h }
                 .sortedByDescending { it.box.height() * it.box.width() }
@@ -204,11 +215,11 @@ object LightClassifier {
                         else -> 1.0f
                     }
                 } else {
-                    // For horizontal traffic lights, red is standard on left, green on right; or green on either end for left/right turn green arrows.
+                    // Horizontal head: red is standard on the left, amber in the middle, green on the right.
                     when (detectedColor) {
                         LightColor.RED -> if (normX < 0.45f) 2.0f else 0.5f
                         LightColor.YELLOW -> if (normX in 0.25f..0.75f) 2.0f else 0.5f
-                        LightColor.GREEN -> if (normX > 0.55f || normX < 0.45f) 1.8f else 0.5f
+                        LightColor.GREEN -> 1.8f
                         else -> 1.0f
                     }
                 }
@@ -267,12 +278,12 @@ object LightClassifier {
             val totalGreen = leftGreenPixels + rightGreenPixels + midGreenPixels
             if (totalGreen >= 3) {
                 if (!isVertical) {
-                    // For horizontal signal heads
+                    // Horizontal 3-lamp heads normally carry the green lamp on the right; position
+                    // alone cannot tell a plain green lamp from an arrow, so only green isolated in
+                    // the left third is treated as a left-turn arrow. Right arrows are classified by
+                    // the Stage-2 model (RIGHT_ARROW_GREEN) when the pipeline is active.
                     if (leftGreenPixels > totalGreen * 0.55f && leftGreenPixels > rightGreenPixels * 2) {
                         return LightColor.GREEN_LEFT
-                    }
-                    if (rightGreenPixels > totalGreen * 0.55f && rightGreenPixels > leftGreenPixels * 2) {
-                        return LightColor.GREEN_RIGHT
                     }
                 } else {
                     // For vertical signal heads, arrow signals often have distinct horizontal asymmetry or offset

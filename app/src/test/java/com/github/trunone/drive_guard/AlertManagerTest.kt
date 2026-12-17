@@ -30,4 +30,19 @@ class AlertManagerTest {
         assertEquals(2_000L, alerts.warnCooldownMs)
         assertEquals(5_000L, alerts.infoCooldownMs)
     }
+
+    @Test
+    fun testWarningCooldownDoesNotSuppressCriticalForSameKey() {
+        val alerts = AlertManager(RuntimeEnvironment.getApplication())
+
+        // WARNING "gap" fires first...
+        assertEquals(true, alerts.shouldAlert("gap", Severity.WARNING, 1_000L))
+        // ...a repeated WARNING inside the warn cooldown is suppressed...
+        assertEquals(false, alerts.shouldAlert("gap", Severity.WARNING, 1_500L))
+        // ...but a CRITICAL "gap" 100 ms later is NOT blocked by the WARNING cooldown.
+        assertEquals(true, alerts.shouldAlert("gap", Severity.CRITICAL, 1_100L))
+        // ...and a second CRITICAL inside the critical cooldown is suppressed.
+        assertEquals(false, alerts.shouldAlert("gap", Severity.CRITICAL, 2_000L))
+        assertEquals(true, alerts.shouldAlert("gap", Severity.CRITICAL, 4_100L))
+    }
 }

@@ -19,16 +19,27 @@ class AlertManager(ctx: Context) : TextToSpeech.OnInitListener {
         if (ready) tts.language = Locale.ENGLISH
     }
 
+    /**
+     * Cooldown is tracked per (severity, hazard key), so a WARNING for e.g. "gap" can never
+     * suppress a CRITICAL "Brake!"-style alert for the same hazard key.
+     */
+    internal fun shouldAlert(key: String, severity: Severity, nowMs: Long): Boolean {
+        val cooldown = when (severity) {
+            Severity.CRITICAL -> critCooldownMs
+            Severity.WARNING -> warnCooldownMs
+            Severity.INFO -> infoCooldownMs
+        }
+        val mapKey = "${severity.name}:$key"
+        val lastAt = last[mapKey]
+        if (lastAt != null && nowMs - lastAt < cooldown) return false
+        last[mapKey] = nowMs
+        return true
+    }
+
     fun handle(hazards: List<Hazard>) {
         val now = SystemClock.elapsedRealtime()
         for (h in hazards) {
-            val cooldown = when (h.severity) {
-                Severity.CRITICAL -> critCooldownMs
-                Severity.WARNING -> warnCooldownMs
-                Severity.INFO -> infoCooldownMs
-            }
-            if (now - (last[h.key] ?: 0L) < cooldown) continue
-            last[h.key] = now
+            if (!shouldAlert(h.key, h.severity, now)) continue
             if (ready) {
                 val mode = if (h.severity == Severity.CRITICAL) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                 tts.speak(h.message, mode, null, h.key)
@@ -36,5 +47,8 @@ class AlertManager(ctx: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    fun shutdown() { tts.stop(); tts.shutdown() }
+    fun shutdown() {
+        tts.stop()
+        tts.shutdown()
+    }
 }

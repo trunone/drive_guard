@@ -4,16 +4,26 @@ import android.util.Log
 import com.github.trunone.drive_guard.data.TrafficLightRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.eclipse.paho.client.mqttv3.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import org.eclipse.paho.client.mqttv3.IMqttActionListener
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
+import org.eclipse.paho.client.mqttv3.IMqttToken
+import org.eclipse.paho.client.mqttv3.MqttAsyncClient
+import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
+import org.eclipse.paho.client.mqttv3.MqttConnectOptions
+import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import java.util.UUID
 
 /**
- * Manages persistent background MQTT connection to Dutch traffic brokers (NDW/TLEX),
- * dynamic regional topic filtering, and asynchronous high-throughput message ingestion.
+ * Manages the background MQTT connection to the iVRI broker, dynamic regional topic filtering,
+ * bounded-concurrency message ingestion (signal state + intersection metadata -> Room) and a single
+ * exponential-backoff reconnect loop.
  */
 class MqttBrokerManager(
     private val repository: TrafficLightRepository,
@@ -24,85 +34,93 @@ class MqttBrokerManager(
 
     private var client: MqttAsyncClient? = null
     @Volatile private var isConnected = false
+    @Volatile private var closed = false
     @Volatile var currentSubscribedTopic: String? = null
         private set
+    @Volatile private var regionTopicTag: String? = null
 
     private var reconnectDelayMs = 1000L
     private val maxReconnectDelayMs = 30000L
+    private var reconnectJob: Job? = null
+    private val processingSemaphore = Semaphore(MAX_CONCURRENT_MESSAGES)
 
     fun connect() {
+        closed = false
         if (isConnected || client?.isConnected == true) return
+        scope.launch(Dispatchers.IO) { openClient() }
+    }
 
-        scope.launch(Dispatchers.IO) {
-            try {
-                val mqttClient = MqttAsyncClient(serverUri, clientId, MemoryPersistence())
-                client = mqttClient
+    private fun openClient() {
+        if (closed) return
+        closeClientQuietly()
+        try {
+            val mqttClient = MqttAsyncClient(serverUri, clientId, MemoryPersistence())
+            client = mqttClient
 
-                val options = MqttConnectOptions().apply {
-                    isAutomaticReconnect = true
-                    isCleanSession = true
-                    connectionTimeout = 10
-                    keepAliveInterval = 30
+            val options = MqttConnectOptions().apply {
+                // A single reconnect mechanism (scheduleReconnectWithBackoff) avoids duplicate clients.
+                isAutomaticReconnect = false
+                isCleanSession = true
+                connectionTimeout = 10
+                keepAliveInterval = 30
+            }
+
+            mqttClient.setCallback(object : MqttCallbackExtended {
+                override fun connectComplete(reconnect: Boolean, serverURI: String) {
+                    Log.i(TAG, "MQTT Connected to $serverURI (reconnect: $reconnect)")
+                    isConnected = true
+                    reconnectDelayMs = 1000L // Reset backoff
+                    currentSubscribedTopic?.let { topic -> subscribeToTopicInternal(topic) }
                 }
 
-                mqttClient.setCallback(object : MqttCallbackExtended {
-                    override fun connectComplete(reconnect: Boolean, serverURI: String) {
-                        Log.i(TAG, "MQTT Connected to $serverURI (reconnect: $reconnect)")
-                        isConnected = true
-                        reconnectDelayMs = 1000L // Reset backoff
+                override fun connectionLost(cause: Throwable?) {
+                    Log.w(TAG, "MQTT Connection lost: ${cause?.message}")
+                    isConnected = false
+                    scheduleReconnectWithBackoff()
+                }
 
-                        // Re-subscribe to current region if set
-                        currentSubscribedTopic?.let { topic ->
-                            subscribeToTopicInternal(topic)
-                        }
-                    }
-
-                    override fun connectionLost(cause: Throwable?) {
-                        Log.w(TAG, "MQTT Connection lost: ${cause?.message}")
-                        isConnected = false
-                        scheduleReconnectWithBackoff()
-                    }
-
-                    override fun messageArrived(topic: String, message: MqttMessage) {
-                        // High-throughput offloading to Dispatchers.Default to keep socket read loop unblocked
-                        val payloadStr = String(message.payload)
-                        scope.launch(Dispatchers.Default) {
-                            val entity = iVriPayloadParser.parsePayload(topic, payloadStr)
-                            if (entity != null) {
-                                repository.saveTrafficLightState(entity)
+                override fun messageArrived(topic: String, message: MqttMessage) {
+                    val payloadStr = String(message.payload)
+                    val regionTag = regionTopicTag ?: ""
+                    scope.launch(Dispatchers.Default) {
+                        processingSemaphore.withPermit {
+                            try {
+                                iVriPayloadParser.parsePayload(topic, payloadStr)?.let { repository.saveTrafficLightState(it) }
+                                iVriPayloadParser.parseIntersection(topic, payloadStr, regionTag)?.let { repository.saveIntersection(it) }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed to persist iVRI message on $topic: ${e.message}")
                             }
                         }
                     }
+                }
 
-                    override fun deliveryComplete(token: IMqttDeliveryToken?) {}
-                })
+                override fun deliveryComplete(token: IMqttDeliveryToken?) {}
+            })
 
-                mqttClient.connect(options, null, object : IMqttActionListener {
-                    override fun onSuccess(asyncActionToken: IMqttToken?) {
-                        Log.i(TAG, "MQTT Connect action succeeded")
-                        isConnected = true
-                    }
+            mqttClient.connect(options, null, object : IMqttActionListener {
+                override fun onSuccess(asyncActionToken: IMqttToken?) {
+                    Log.i(TAG, "MQTT Connect action succeeded")
+                    isConnected = true
+                }
 
-                    override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
-                        Log.e(TAG, "MQTT Connect action failed: ${exception?.message}")
-                        isConnected = false
-                        scheduleReconnectWithBackoff()
-                    }
-                })
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize MQTT client: ${e.message}")
-                scheduleReconnectWithBackoff()
-            }
+                override fun onFailure(asyncActionToken: IMqttToken?, exception: Throwable?) {
+                    Log.e(TAG, "MQTT Connect action failed: ${exception?.message}")
+                    isConnected = false
+                    scheduleReconnectWithBackoff()
+                }
+            })
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize MQTT client: ${e.message}")
+            scheduleReconnectWithBackoff()
         }
     }
 
-    /**
-     * Dynamically updates regional topic filters based on current user location or region tag.
-     * Unsubscribes from stale regional topics to minimize bandwidth.
-     */
+    /** Dynamically updates regional topic filters; unsubscribes stale regional topics. */
     fun updateRegionSubscription(regionTopicTag: String) {
-        val newTopic = "$regionTopicTag/+/#"
+        val normalized = regionTopicTag.trim('/')
+        if (normalized.isEmpty()) return
+        this.regionTopicTag = normalized
+        val newTopic = "$normalized/+/#"
         if (newTopic == currentSubscribedTopic) return
 
         val oldTopic = currentSubscribedTopic
@@ -140,21 +158,44 @@ class MqttBrokerManager(
     }
 
     private fun scheduleReconnectWithBackoff() {
-        scope.launch(Dispatchers.IO) {
-            delay(reconnectDelayMs)
-            reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(maxReconnectDelayMs)
-            Log.i(TAG, "Attempting MQTT reconnection with backoff delay ${reconnectDelayMs}ms...")
-            connect()
+        if (closed) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            val delayMs = reconnectDelayMs
+            Log.i(TAG, "Attempting MQTT reconnection after ${delayMs}ms...")
+            delay(delayMs)
+            reconnectDelayMs = (delayMs * 2).coerceAtMost(maxReconnectDelayMs)
+            reconnectJob = null
+            openClient()
+        }
+    }
+
+    private fun closeClientQuietly() {
+        val old = client
+        client = null
+        if (old != null) {
+            try {
+                if (old.isConnected) old.disconnect()
+            } catch (_: Exception) {
+            }
+            try {
+                old.close()
+            } catch (_: Exception) {
+                try {
+                    old.close(true)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
     fun disconnect() {
+        closed = true
+        reconnectJob?.cancel()
+        reconnectJob = null
         scope.launch(Dispatchers.IO) {
             try {
-                if (client?.isConnected == true) {
-                    client?.disconnect()
-                }
-                client?.close()
+                closeClientQuietly()
             } catch (e: Exception) {
                 Log.e(TAG, "Error disconnecting MQTT client: ${e.message}")
             } finally {
@@ -165,6 +206,8 @@ class MqttBrokerManager(
 
     companion object {
         private const val TAG = "MqttBrokerManager"
-        const val DEFAULT_BROKER_URI = "tcp://broker.hivemq.com:1883"
+        private const val MAX_CONCURRENT_MESSAGES = 16
+        /** TLS endpoint of the public HiveMQ broker (plaintext port 1883 is no longer used). */
+        const val DEFAULT_BROKER_URI = "ssl://broker.hivemq.com:8883"
     }
 }

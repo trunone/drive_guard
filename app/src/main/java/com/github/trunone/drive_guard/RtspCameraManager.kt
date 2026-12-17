@@ -24,8 +24,8 @@ class RtspCameraManager(
     private val onError: (String) -> Unit
 ) {
     private var exoPlayer: ExoPlayer? = null
-    private var currentUrl: String? = null
-    private var isPlaying = false
+    @Volatile private var currentUrl: String? = null
+    @Volatile private var isPlaying = false
     private val isProcessingFrame = AtomicBoolean(false)
 
     @Volatile
@@ -40,14 +40,17 @@ class RtspCameraManager(
 
     var bufferingTimeoutMs = 4000L
 
+    /** Consecutive stalls/errors without a single decoded frame before giving up and reporting one error. */
+    var maxConsecutiveFailures = DEFAULT_MAX_CONSECUTIVE_FAILURES
+
+    private var consecutiveFailures = 0
+    @Volatile private var frameSeenSinceStart = false
+    @Volatile private var lastFailureReason: String? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val bufferingTimeoutRunnable = Runnable {
-        val urlToRestart = currentUrl
-        if (urlToRestart != null) {
-            stop()
-            start(urlToRestart)
-        }
+        handleStall(lastFailureReason ?: "buffering timeout")
     }
 
     private val watchdogRunnable = object : Runnable {
@@ -55,11 +58,7 @@ class RtspCameraManager(
             if (currentUrl != null && exoPlayer != null) {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastFrameTimeMs >= watchdogTimeoutMs) {
-                    val urlToRestart = currentUrl
-                    if (urlToRestart != null) {
-                        stop()
-                        start(urlToRestart)
-                    }
+                    handleStall(lastFailureReason ?: "no video frames")
                     return
                 }
                 mainHandler.postDelayed(this, watchdogCheckIntervalMs)
@@ -69,6 +68,8 @@ class RtspCameraManager(
 
     private val frameMetadataListener = VideoFrameMetadataListener { _, _, _, _ ->
         lastFrameTimeMs = SystemClock.elapsedRealtime()
+        frameSeenSinceStart = true
+        consecutiveFailures = 0
         mainHandler.post {
             if (isPlaying && textureView.isAvailable) {
                 if (isProcessingFrame.compareAndSet(false, true)) {
@@ -125,13 +126,22 @@ class RtspCameraManager(
             isPlaying = false
             isProcessingFrame.set(false)
             mainHandler.removeCallbacks(bufferingTimeoutRunnable)
-            onError("RTSP playback error: ${error.localizedMessage ?: error.message}")
+            val reason = error.localizedMessage ?: error.message ?: "playback error"
+            lastFailureReason = reason
+            handleStall(reason)
         }
     }
 
     fun start(rtspUrl: String) {
-        stop()
+        consecutiveFailures = 0
+        lastFailureReason = null
+        startInternal(rtspUrl)
+    }
+
+    private fun startInternal(rtspUrl: String) {
+        releasePlayer()
         currentUrl = rtspUrl
+        frameSeenSinceStart = false
         lastFrameTimeMs = SystemClock.elapsedRealtime()
         try {
             val mediaSource = RtspMediaSource.Factory()
@@ -153,11 +163,40 @@ class RtspCameraManager(
             mainHandler.removeCallbacks(watchdogRunnable)
             mainHandler.postDelayed(watchdogRunnable, watchdogCheckIntervalMs)
         } catch (e: Exception) {
-            onError("Failed to start RTSP player: ${e.localizedMessage}")
+            val reason = "Failed to start RTSP player: ${e.localizedMessage}"
+            lastFailureReason = reason
+            handleStall(reason)
         }
     }
 
-    fun stop() {
+    /**
+     * Stream stalled or errored: retry with a bounded number of consecutive failures, then release
+     * the player and report a single error through [onError] (no endless 4 s restart/toast loop).
+     */
+    private fun handleStall(reason: String) {
+        val url = currentUrl ?: return
+        if (!frameSeenSinceStart) {
+            consecutiveFailures++
+        } else {
+            // Stream was delivering frames before this stall: start a fresh failure streak.
+            frameSeenSinceStart = false
+            consecutiveFailures = 1
+        }
+        if (consecutiveFailures >= maxConsecutiveFailures) {
+            reportFatal("RTSP stream unavailable: $reason")
+            return
+        }
+        startInternal(url)
+    }
+
+    private fun reportFatal(message: String) {
+        currentUrl = null
+        releasePlayer()
+        lastFrameTimeMs = 0L
+        onError(message)
+    }
+
+    private fun releasePlayer() {
         isPlaying = false
         isProcessingFrame.set(false)
         mainHandler.removeCallbacks(watchdogRunnable)
@@ -173,6 +212,14 @@ class RtspCameraManager(
         } finally {
             exoPlayer = null
         }
+    }
+
+    fun stop() {
+        currentUrl = null
+        consecutiveFailures = 0
+        frameSeenSinceStart = false
+        releasePlayer()
+        lastFrameTimeMs = 0L
     }
 
     private fun adjustAspectRatio(videoWidth: Int, videoHeight: Int) {
@@ -200,5 +247,9 @@ class RtspCameraManager(
         mainHandler.post {
             textureView.setTransform(matrix)
         }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
     }
 }

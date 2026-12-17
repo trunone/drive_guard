@@ -25,106 +25,125 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Top-Left Floating Control Card (Source & Vision Toggles) -->
+    <!-- Top HUD row: left column (controls + traffic dashboard) beside the G-Force card -->
     <LinearLayout
-        android:id="@+id/rtspControlPanel"
-        android:layout_width="wrap_content"
+        android:id="@+id/topHudRow"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
+        android:layout_gravity="top"
         android:layout_margin="12dp"
-        android:background="@drawable/bg_hud_card"
-        android:elevation="6dp"
-        android:orientation="vertical"
-        android:padding="12dp">
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/toggleVisionSwitch"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:checked="true"
-            android:text="Vision AI"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/toggleGForceSwitch"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:checked="true"
-            android:text="G-Force Meter"
-            android:textColor="#F3F4F6"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/toggleSourceBtn"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginTop="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:paddingHorizontal="12dp"
-            android:text="Source: Camera"
-            android:textColor="#E5E7EB"
-            android:textSize="12sp"
-            app:strokeColor="#4B5563" />
+        android:baselineAligned="false"
+        android:gravity="top"
+        android:orientation="horizontal">
 
         <LinearLayout
-            android:id="@+id/rtspInputContainer"
+            android:id="@+id/leftHudColumn"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal"
-            android:visibility="gone">
+            android:orientation="vertical">
 
-            <EditText
-                android:id="@+id/rtspUrlInput"
-                android:layout_width="220dp"
-                android:layout_height="36dp"
-                android:background="@drawable/bg_input_field"
-                android:hint="rtsp://192.168.0.1:554/livestream"
-                android:inputType="textUri"
-                android:paddingHorizontal="10dp"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#9CA3AF"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/rtspConnectBtn"
+            <!-- Top-Left Floating Control Card (Source & Vision Toggles) -->
+            <LinearLayout
+                android:id="@+id/rtspControlPanel"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_primary_button"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:paddingHorizontal="12dp"
-                android:text="Connect"
-                android:textColor="#FFFFFF"
-                android:textSize="12sp"
-                app:backgroundTint="@null" />
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_hud_card"
+                android:elevation="6dp"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/toggleVisionSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Vision AI"
+                    android:textColor="#F3F4F6"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/toggleGForceSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:checked="true"
+                    android:text="G-Force Meter"
+                    android:textColor="#F3F4F6"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/toggleSourceBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="Source: Camera"
+                    android:textColor="#E5E7EB"
+                    android:textSize="12sp"
+                    app:strokeColor="#4B5563" />
+
+                <LinearLayout
+                    android:id="@+id/rtspInputContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <EditText
+                        android:id="@+id/rtspUrlInput"
+                        android:layout_width="220dp"
+                        android:layout_height="36dp"
+                        android:background="@drawable/bg_input_field"
+                        android:hint="rtsp://192.168.0.1:554/livestream"
+                        android:inputType="textUri"
+                        android:paddingHorizontal="10dp"
+                        android:textColor="#FFFFFF"
+                        android:textColorHint="#9CA3AF"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/rtspConnectBtn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_primary_button"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:paddingHorizontal="12dp"
+                        android:text="Connect"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12sp"
+                        app:backgroundTint="@null" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Traffic Light & Emergency Vehicle Compose Dashboard -->
+            <androidx.compose.ui.platform.ComposeView
+                android:id="@+id/trafficLightComposeView"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:elevation="7dp" />
         </LinearLayout>
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <!-- G-Force Meter Radar & Z-Axis Compose HUD -->
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/gForceComposeView"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:elevation="7dp" />
     </LinearLayout>
-
-    <!-- Traffic Light & Emergency Vehicle Compose Dashboard -->
-    <androidx.compose.ui.platform.ComposeView
-        android:id="@+id/trafficLightComposeView"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="65dp"
-        android:elevation="7dp" />
-
-    <!-- G-Force Meter Radar & Z-Axis Compose HUD -->
-    <androidx.compose.ui.platform.ComposeView
-        android:id="@+id/gForceComposeView"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|end"
-        android:layout_margin="12dp"
-        android:elevation="7dp" />
 
     <!-- Top Banner Hazard Alert (Floating Pill Card) -->
     <LinearLayout
@@ -167,12 +186,14 @@
     </LinearLayout>
 
     <!-- Bottom-Left Status & Speed HUD Pill -->
+    <!-- Bottom status pill sits at bottom-end, left of the 44dp settings button, clear of the left HUD column -->
     <LinearLayout
         android:id="@+id/statusPill"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|start"
-        android:layout_margin="12dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="76dp"
+        android:layout_marginBottom="12dp"
         android:background="@drawable/bg_status_pill"
         android:elevation="6dp"
         android:gravity="center_vertical"

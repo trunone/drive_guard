@@ -9,8 +9,11 @@ import com.github.trunone.drive_guard.data.IntersectionEntity
 import com.github.trunone.drive_guard.data.TrafficLightRepository
 import com.github.trunone.drive_guard.data.TrafficLightStateEntity
 import com.github.trunone.drive_guard.ui.TrafficLightViewModel
+import com.github.trunone.drive_guard.vision.TrafficLightState
+import com.github.trunone.drive_guard.vision.TrafficLightVisionResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.After
@@ -89,5 +92,37 @@ class TrafficLightViewModelTest {
         assertEquals("RED", uiState.activeState?.currentColor)
         assertEquals(12, uiState.activeState?.countdownSeconds)
         assertTrue(uiState.activeState!!.emergencyOverrideActive)
+    }
+
+    @Test
+    fun testVisionResultPreservedAcrossLocationUpdates() = runTest(testDispatcher) {
+        val intersection = IntersectionEntity("VRI_1", 52.0786, 4.3100, "nl/vri/tile_520_43")
+        val state = TrafficLightStateEntity("LANE_01", "VRI_1", "RED", 10, false)
+        repository.saveIntersection(intersection)
+        repository.saveTrafficLightState(state)
+
+        val visionFlow = MutableSharedFlow<TrafficLightVisionResult>(replay = 1, extraBufferCapacity = 8)
+        val viewModel = TrafficLightViewModel(repository, locationFlow, visionFlow)
+        advanceUntilIdle()
+
+        locationFlow.value = Location("gps").apply {
+            latitude = 52.07865
+            longitude = 4.31005
+        }
+        advanceUntilIdle()
+        assertEquals("VRI_1", viewModel.uiState.value.nearestIntersection?.id)
+
+        visionFlow.emit(TrafficLightVisionResult("Green", false, 0.9f, TrafficLightState.GREEN))
+        advanceUntilIdle()
+        assertEquals(TrafficLightState.GREEN, viewModel.uiState.value.visionResult?.state)
+
+        // A later fix (> 25 m away) re-runs the DB query but must keep the vision result.
+        locationFlow.value = Location("gps").apply {
+            latitude = 52.0789
+            longitude = 4.3103
+        }
+        advanceUntilIdle()
+        assertEquals(52.0789, viewModel.uiState.value.userLatitude!!, 1e-6)
+        assertEquals(TrafficLightState.GREEN, viewModel.uiState.value.visionResult?.state)
     }
 }

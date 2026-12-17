@@ -29,6 +29,7 @@ class RtspCameraManagerTest {
 
         assertEquals(4000L, manager.watchdogTimeoutMs)
         assertEquals(4000L, manager.bufferingTimeoutMs)
+        assertEquals(3, manager.maxConsecutiveFailures)
 
         manager.watchdogTimeoutMs = 3000L
         manager.bufferingTimeoutMs = 5000L

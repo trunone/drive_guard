@@ -150,4 +150,31 @@ class GForceSensorManagerTest {
         assertEquals(0.3f, data.trajectory[1].gx, 0.001f)
         assertTrue(data.trajectory[1].timestampMs - data.trajectory[0].timestampMs == 5000L)
     }
+
+    @Test
+    fun testForwardReferenceForRotation() {
+        // Screen-top direction in device coordinates for each display rotation.
+        assertEquals(0f, GForceSensorManager.forwardReferenceForRotation(0)[0], 0f)
+        assertEquals(1f, GForceSensorManager.forwardReferenceForRotation(0)[1], 0f)
+        assertEquals(1f, GForceSensorManager.forwardReferenceForRotation(1)[0], 0f)   // ROTATION_90
+        assertEquals(0f, GForceSensorManager.forwardReferenceForRotation(1)[1], 0f)
+        assertEquals(-1f, GForceSensorManager.forwardReferenceForRotation(2)[1], 0f) // ROTATION_180
+        assertEquals(-1f, GForceSensorManager.forwardReferenceForRotation(3)[0], 0f) // ROTATION_270
+    }
+
+    @Test
+    fun testLandscapeCalibratedForward_measuresAlongDeviceX() {
+        // Phone flat in landscape: vehicle forward is device +X.
+        val ref = GForceSensorManager.forwardReferenceForRotation(1) // ROTATION_90 -> +X
+        val accel = 0.4f * gravityEarth
+        val result = GForceSensorManager.computeGForce(
+            ax = accel, ay = 0f, az = gravityEarth,
+            gx = 0f, gy = 0f, gz = -gravityEarth,
+            calibratedRef = ref
+        )
+        assertEquals(1.0f, result.gz, 0.01f)
+        assertEquals(0.4f, result.gy, 0.01f)
+        assertEquals(0.0f, result.gx, 0.01f)
+        assertEquals(0.4f, result.gXyMag, 0.01f)
+    }
 }

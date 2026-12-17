@@ -5,7 +5,10 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.SystemClock
+import android.view.Display
+import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +25,9 @@ import kotlin.math.sqrt
  */
 class GForceSensorManager(context: Context) : SensorEventListener {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val appContext = context.applicationContext
+    private val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+    private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
 
@@ -66,8 +71,15 @@ class GForceSensorManager(context: Context) : SensorEventListener {
 
     fun calibrateForwardOrientation() {
         if (gravityValues[0] == 0f && gravityValues[1] == 0f && gravityValues[2] == 0f) return
-        // Store current device Y-axis as forward reference direction
-        calibratedFwdRef = floatArrayOf(0f, 1f, 0f)
+        // Capture the device-space vector pointing towards the top of the currently displayed
+        // screen (portrait: +Y, landscape: +X/-X, upside-down: -Y). computeGForce projects it onto
+        // the horizontal plane, so the calibrated "forward" axis matches the current mount.
+        val rotation = try {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        } catch (e: Exception) {
+            Surface.ROTATION_0
+        }
+        calibratedFwdRef = forwardReferenceForRotation(rotation)
     }
 
     fun resetPeaks() {
@@ -159,6 +171,17 @@ class GForceSensorManager(context: Context) : SensorEventListener {
 
     companion object {
         const val GRAVITY_EARTH = SensorManager.GRAVITY_EARTH // 9.80665 m/s^2
+
+        /**
+         * Device-frame unit vector pointing towards the top of the screen for a display rotation
+         * (Surface.ROTATION_0/90/180/270). Used as the forward reference for [computeGForce].
+         */
+        fun forwardReferenceForRotation(rotation: Int): FloatArray = when (rotation) {
+            Surface.ROTATION_90 -> floatArrayOf(1f, 0f, 0f)
+            Surface.ROTATION_180 -> floatArrayOf(0f, -1f, 0f)
+            Surface.ROTATION_270 -> floatArrayOf(-1f, 0f, 0f)
+            else -> floatArrayOf(0f, 1f, 0f)
+        }
 
         /**
          * Calculates Z-axis (gravity direction) and horizontal (XY plane) g-forces
