@@ -1,10 +1,13 @@
 package com.github.trunone.drive_guard
 
+import android.Manifest
+import android.app.Application
 import android.content.pm.ActivityInfo
 import android.view.View
 import androidx.compose.ui.platform.ComposeView
 import androidx.test.core.app.ApplicationProvider
 import com.github.trunone.drive_guard.opendata.OpenDataController
+import com.github.trunone.drive_guard.ui.hud.HudUiState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -43,21 +47,22 @@ class VisionToggleTest {
 
     @Test
     fun testVisionFlagToggle() {
-        var isVisionEnabled = true
+        var isVisionEnabled = HudUiState().visionEnabled
 
-        assertTrue(isVisionEnabled)
-
-        // Toggle OFF
-        isVisionEnabled = false
+        // Camera & Vision is opt-in and off by default
         assertFalse(isVisionEnabled)
 
-        // Toggle ON
+        // User opts in
         isVisionEnabled = true
         assertTrue(isVisionEnabled)
+
+        // Toggle back OFF
+        isVisionEnabled = false
+        assertFalse(isVisionEnabled)
     }
 
     @Test
-    fun testMainActivityVisionToggleHidesCameraViews() {
+    fun testMainActivityCameraOffByDefaultAndToggleShowsCameraViews() {
         val controller = Robolectric.buildActivity(MainActivity::class.java)
         val activity = controller.get()
         activity.setTheme(R.style.Theme_DriveGuard)
@@ -73,22 +78,28 @@ class VisionToggleTest {
         assertNotNull(overlayView)
         assertNotNull(hudCompose)
 
-        assertTrue(activity.isVisionEnabled)
+        // Fresh install: Camera & Vision is disabled and no camera preview/overlay is shown.
+        assertFalse(activity.isVisionEnabled)
+        assertEquals(View.GONE, previewView.visibility)
+        assertEquals(View.GONE, rtspPreviewView.visibility)
+        assertEquals(View.GONE, overlayView.visibility)
 
-        // Toggle Vision OFF
+        // User enables Camera & Vision -> camera views become visible (permission requested lazily).
+        // Grant CAMERA up front in the test so the opt-in completes instead of being denied.
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.CAMERA)
+        activity.setVisionEnabled(true)
+
+        assertTrue(activity.isVisionEnabled)
+        assertEquals(View.VISIBLE, previewView.visibility)
+        assertEquals(View.VISIBLE, overlayView.visibility)
+
+        // Toggle Camera & Vision OFF again -> camera views hidden.
         activity.setVisionEnabled(false)
 
         assertFalse(activity.isVisionEnabled)
         assertEquals(View.GONE, previewView.visibility)
         assertEquals(View.GONE, rtspPreviewView.visibility)
         assertEquals(View.GONE, overlayView.visibility)
-
-        // Toggle Vision back ON
-        activity.setVisionEnabled(true)
-
-        assertTrue(activity.isVisionEnabled)
-        assertEquals(View.VISIBLE, previewView.visibility)
-        assertEquals(View.VISIBLE, overlayView.visibility)
     }
 
     @Test

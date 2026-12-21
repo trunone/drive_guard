@@ -95,8 +95,10 @@ class MainActivity : AppCompatActivity() {
     private var lastTs = 0L
     private var fps = 0f
     private var speedStarted = false
+    private var cameraBound = false
 
-    var isVisionEnabled = true
+    /** Camera & Vision is opt-in and off by default; the choice is remembered once enabled. */
+    var isVisionEnabled = false
         private set
     private var isRtspMode = false
     private var rtspConnected = false
@@ -129,7 +131,10 @@ class MainActivity : AppCompatActivity() {
             hudState.update { it.copy(cameraMessage = null) }
             if (isVisionEnabled && !isRtspMode) startCamera()
         } else {
-            hudState.update { it.copy(cameraMessage = "Camera permission denied") }
+            // Without camera permission Camera & Vision cannot run; fall back to off (map stage)
+            // and keep a message for the camera-off card and Settings.
+            if (isVisionEnabled) setVisionEnabled(false)
+            hudState.update { it.copy(cameraMessage = "Camera permission denied — allow camera access for DriveGuard in system settings") }
         }
     }
 
@@ -178,7 +183,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun loadPersistedSettings() {
-        isVisionEnabled = prefs.getBoolean(KEY_VISION_ENABLED, true)
+        isVisionEnabled = prefs.getBoolean(KEY_VISION_ENABLED, false)
         isRtspMode = prefs.getBoolean(KEY_RTSP_MODE, false)
         gForceEnabled = prefs.getBoolean(KEY_GFORCE_ENABLED, true)
         rtspUrl = prefs.getString(KEY_RTSP_URL, DEFAULT_RTSP_URL) ?: DEFAULT_RTSP_URL
@@ -431,13 +436,14 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun requestMissingPermissionsOrStart() {
+        // Camera permission is intentionally NOT requested at startup: Camera & Vision is off by
+        // default and the camera permission is requested lazily when the user enables it.
         val missing = ArrayList<String>()
-        if (!hasCameraPermission()) missing.add(Manifest.permission.CAMERA)
         if (!hasFineLocation()) missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
         if (!hasCoarseLocation()) missing.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         if (!hasNotificationPermission()) missing.add(Manifest.permission.POST_NOTIFICATIONS)
         if (missing.isEmpty()) {
-            onPermissionsReady(hasCameraPermission(), hasFineLocation(), hasCoarseLocation())
+            onPermissionsReady(hasFineLocation(), hasCoarseLocation())
         } else {
             perms.launch(missing.toTypedArray())
         }
@@ -446,11 +452,10 @@ class MainActivity : AppCompatActivity() {
     private fun onInitialPermissionsResult(result: Map<String, Boolean>) {
         val fine = result[Manifest.permission.ACCESS_FINE_LOCATION] == true || hasFineLocation()
         val coarse = result[Manifest.permission.ACCESS_COARSE_LOCATION] == true || hasCoarseLocation() || fine
-        val camera = result[Manifest.permission.CAMERA] == true || hasCameraPermission()
-        onPermissionsReady(camera, fine, coarse)
+        onPermissionsReady(fine, coarse)
     }
 
-    private fun onPermissionsReady(cameraGranted: Boolean, fineGranted: Boolean, coarseGranted: Boolean) {
+    private fun onPermissionsReady(fineGranted: Boolean, coarseGranted: Boolean) {
         if (fineGranted && !speedStarted) {
             try {
                 speed.start()
@@ -460,10 +465,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (coarseGranted) startLocationService()
-        if (!isRtspMode && isVisionEnabled) {
-            if (cameraGranted) startCamera()
-            else hudState.update { it.copy(cameraMessage = "Camera permission required") }
-        }
+        // Camera is only started when Camera & Vision has been enabled by the user.
+        if (!isRtspMode && isVisionEnabled) ensureCameraOrRequest()
     }
 
     private fun startLocationService() {
@@ -487,8 +490,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (hasCoarseLocation() || hasFineLocation()) startLocationService()
         if (isVisionEnabled && !isRtspMode) {
-            if (hasCameraPermission()) startCamera()
-            else if (hudState.value.cameraMessage.isNullOrEmpty()) hudState.update { it.copy(cameraMessage = "Camera permission required") }
+            if (hasCameraPermission()) startCamera() else ensureCameraOrRequest()
         }
     }
 
@@ -691,10 +693,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCamera() {
-        if (!isVisionEnabled || isRtspMode || !hasCameraPermission()) return
-        val future = ProcessCameraProvider.getInstance(this)
+        if (!isVisionEnabled || isRtspMode || !hasCameraPermission() || cameraBound) return
+        val future = try {
+            ProcessCameraProvider.getInstance(this)
+        } catch (e: Throwable) {
+            hudState.update { it.copy(cameraMessage = "Camera unavailable: ${e.message ?: e.javaClass.simpleName}") }
+            return
+        }
         future.addListener({
-            if (isDestroyed || isFinishing) return@addListener
+            if (isDestroyed || isFinishing || !isVisionEnabled || isRtspMode || cameraBound) return@addListener
             try {
                 val provider = future.get()
                 val ratio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
@@ -713,6 +720,7 @@ class MainActivity : AppCompatActivity() {
                     .build().also { it.setAnalyzer(exec, ::analyze) }
                 provider.unbindAll()
                 val cam = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                cameraBound = true
                 analyzer.hFovDeg = horizontalFov(cam) ?: 66f
                 hudState.update { it.copy(cameraMessage = null) }
             } catch (e: Throwable) {
@@ -722,6 +730,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopCameraX() {
+        cameraBound = false
         try {
             val future = ProcessCameraProvider.getInstance(this)
             future.addListener({

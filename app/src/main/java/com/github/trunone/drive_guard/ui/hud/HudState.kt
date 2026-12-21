@@ -14,7 +14,7 @@ data class ThresholdValues(
 )
 
 data class HudUiState(
-    val visionEnabled: Boolean = true,
+    val visionEnabled: Boolean = false,
     val rtspMode: Boolean = false,
     val rtspConnected: Boolean = false,
     val rtspUrl: String = "",
