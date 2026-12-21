@@ -3,6 +3,7 @@ package com.github.trunone.drive_guard.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -79,8 +80,9 @@ fun TrafficLightDashboardContent(
 
         // Glanceable Signal Card
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xCC1E1E1E)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xE61A2438)),
             shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color(0x26FFFFFF)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(

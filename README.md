@@ -1,22 +1,22 @@
 # DriveGuard – Real-Time Driver Hazard & Traffic Signal Detection
 
-DriveGuard (`com.github.trunone.drive_guard`) is an Android application written in Kotlin designed for real-time driver assistance, hazard detection, and intelligent traffic signal monitoring. It combines on-device computer vision, iVRI MQTT traffic signals and **keyless open data** (NDW, OpenStreetMap, RDW, Open-Meteo, PDOK, OSRM) in a redesigned, map-first driver HUD.
+DriveGuard (`com.github.trunone.drive_guard`) is an Android application written in Kotlin designed for real-time driver assistance, hazard detection, and intelligent traffic signal monitoring. It combines **keyless open data** (NDW, OpenStreetMap, RDW, Open-Meteo, PDOK, OSRM) with optional on-device camera vision and iVRI MQTT traffic signals in a clean, map-first driver HUD. Camera & Vision is opt-in and off by default.
 
 ## Key Features
 
-- **Redesigned Compose HUD**: A single adaptive HUD over the camera or an OpenStreetMap map stage:
-  - **Top bar**: large speed readout + posted speed-limit sign (resolved from NDW A1 signs and temporary speed limits), Vision status and weather chip.
-  - **Alert banner**: combined vision hazards and open-data proximity alerts (speed camera, accident, jam, roadworks, closure, obstruction, temporary limit, overspeed, road weather) with spoken TTS alerts.
-  - **Map mode** (`🗺️` button): pan/pinch-zoom OSM tile map with user arrow, route polyline and destination pin, plus colored markers for every loaded source.
-  - **Drive strip**: glanceable traffic-light (iVRI/vision) state, G-Force summary and open-data freshness.
-  - **Bottom sheet with feature tabs** (tap a chip):
+- **Clean Compose HUD** (dark palette, monochrome icons, cyan accent) layered over a map or camera stage:
+  - **Top bar**: compact speed readout + posted speed-limit sign (resolved from NDW A1 signs and temporary speed limits), weather chip, map/camera stage switch and Settings (red dot when Camera & Vision is on with missing models).
+  - **Alert banner**: slim tappable pill for combined vision hazards and open-data proximity alerts (speed camera, accident, jam, roadworks, closure, obstruction, temporary limit, overspeed, road weather) with spoken TTS alerts.
+  - **Map stage (default)**: pan/pinch-zoom OSM tile map with user arrow, route polyline and destination pin, coloured markers for every loaded source, a single compact map-control pill (zoom in/out, recenter) and a small attribution chip.
+  - **Camera & Vision (opt-in, off by default)**: the camera, preview and vision pipeline only start when the user enables Camera & Vision; the `CAMERA` permission is requested lazily at that moment (denying it keeps the feature off and returns to the map). Enabling switches to the camera stage; disabling hides the preview/overlay and returns to the map; the choice is remembered. A camera-mode empty-state card offers "Enable Camera & Vision" / "Use the map instead".
+  - **Fixed 6-tab bottom navigation** (no horizontal scrolling) with an expandable sheet whose header shows the active tab, a summary and a live status line (`Updated 18:33 · Light: — · G 0.00g`):
     - **Now** – weather card + hourly forecast + road-weather risk, current limit & its sources, active alerts, nearest traffic events, per-source status/attribution.
-    - **Traffic** – NDW events (accidents, jams with queue length, obstructions, roadworks, closures, temporary speed limits, hard-shoulder running, detours), active matrix signs, biggest NDW travel-time delays.
+    - **Traffic** – category counts, NDW events (accidents, jams with queue length, obstructions, roadworks, closures, temporary speed limits, hard-shoulder running, detours), active matrix signs, biggest NDW travel-time delays.
     - **Cameras** – OSM fixed speed cameras and average-speed enforcement sections with distances.
-    - **Parking & EV** – current RDW parking zone (name, usage, regulation), nearest RDW parking garages/locations, OSM EV charging stations.
+    - **Park & EV** – current RDW parking zone (name, usage, regulation), nearest RDW parking garages/locations, OSM EV charging stations.
     - **Route** – PDOK place search, OSRM route calculation (distance, duration, ETA, turn-by-turn steps), route drawn on the map.
-    - **Drive** – full iVRI/vision traffic-light dashboard and G-Force meter.
-  - **Settings overlay**: Vision AI toggle, camera/RTSP source switch with URL input, model status & import, hazard/cooldown sliders, G-Force controls, per-source open-data toggles, "Refresh all data", attribution/licenses.
+    - **Drive** – iVRI/vision traffic-light dashboard and G-Force meter, with a hint and Enable shortcut when Camera & Vision is off.
+  - **Settings overlay**: grouped cards — Camera & Vision switch (off by default) with device camera / RTSP source switch and URL input shown only while enabled, AI model status & import, hazard/cooldown sliders, G-Force controls, per-source open-data toggles, "Refresh all data", attribution/licenses.
 - **Open Data Layer** (all keyless, loaded in the background with per-source status and configurable refresh intervals):
   - **NDW Open Data Portaal** – DATEX II v3 `actueel_beeld` (incidents, jams, obstructions, roadworks, closures, temp limits, hard shoulder), `tijdelijke_verkeersmaatregelen_maximum_snelheden`, `tijdelijke_verkeersmaatregelen_afsluitingen`, `Matrixsignaalinformatie` (latest state per matrix sign) and `reistijden_meetgegevens` / `traveltime` (top travel-time delays, streamed SAX parsing of the 56–60 MB XML).
   - **NDW Wegkenmerken** – A1 speed-limit traffic signs around the driver (bounding box query).
@@ -25,7 +25,7 @@ DriveGuard (`com.github.trunone.drive_guard`) is an Android application written 
   - **Open-Meteo** – current weather, hourly precipitation probability/temperature and road-weather risk hints (ice, fog, heavy rain, gusts, thunderstorms).
   - **PDOK Locatieserver + OSRM** – Dutch place search and open route planning.
   - Alerts are proximity-aware and rate-limited per type (e.g. speed camera 120 s, accident 180 s, overspeed 30 s); nearest 8 km cameras/2.2 km EV chargers are refreshed on movement or every 5 minutes.
-- **Dual-Source Video Feed**: Standard device camera feeds via CameraX as well as live RTSP video streams (with bounded watchdog/retry handling and a single error report when the stream stays unavailable).
+- **Dual-Source Video Feed** (active only while Camera & Vision is enabled): Device camera via CameraX as well as RTSP streams (with bounded watchdog/retry handling and a single error report when the stream stays unavailable).
 - **Two-Stage Traffic Light Vision Pipeline** (wired into the live camera/RTSP analysis loop):
   - **Stage 1 Object Detection**: `yolov8n_traffic_detector.tflite` (LiteRT/TFLite) detects traffic lights, vehicles (car, truck, bus, motorcycle), pedestrians, cyclists, and stop signs. Raw YOLOv8 heads (`[1, 4+C, N]` / `[1, N, 4+C]`), NMS exports (`[1, N, 6]`) and legacy single-class `[1, N, 5]` outputs are supported, including non-maximum suppression and class-label mapping. FLOAT32 and UINT8 inputs are supported.
   - **Stage 2 State Classification**: `traffic_state_classifier.tflite` crops each prioritized traffic light and classifies its state (Red, Amber, Green, Left/Right Green Arrow, Unknown) with soft-max normalization, followed by 3-frame temporal smoothing (`TemporalSmoothingDispatcher`) and a `SharedFlow` consumed by the Compose dashboard.
@@ -39,7 +39,7 @@ DriveGuard (`com.github.trunone.drive_guard`) is an Android application written 
 
 ### Required Model Files
 
-The application requires two TensorFlow Lite (LiteRT) model files:
+The Camera & Vision pipeline uses two TensorFlow Lite (LiteRT) model files (only needed when you enable Camera & Vision):
 
 - **`yolov8n_traffic_detector.tflite`**: Stage 1 object detector. Input `[1, H, W, 3]` (FLOAT32 or UINT8, RGB). Output `[1, 4+C, N]` or `[1, N, 4+C]` (raw YOLOv8: `cx, cy, w, h` in input pixels followed by `C` class scores), `[1, N, 6]` (already NMS-filtered `x1, y1, x2, y2, score, classId`), or legacy `[1, N, 5]` (`cx, cy, w, h, score`, treated as a single `traffic light` class).
 - **`traffic_state_classifier.tflite`**: Stage 2 classifier. Input `[1, H, W, 3]` (FLOAT32 or UINT8, RGB). Output: 5 float32 scores in the order `[Red, Amber, Green, Left Arrow Green, Right Arrow Green]` (probabilities or logits).
@@ -48,14 +48,14 @@ Optional **`labels.txt`**: one class name per line in model class-id order. If a
 
 ### Model Import
 
-- **In-App Import (Runtime)**: If a model is missing or invalid, a banner with **"Import Model (.tflite)"** appears at the top of the HUD (the same button is in the Settings panel). Pick a `.tflite` file; the app detects detector vs. classifier by file name (`*classifier*` / `*state*` → Stage 2, otherwise Stage 1), validates the TFLite input/output contract and only then replaces the stored model. Invalid files are rejected with a message and never overwrite a working model. A `labels.txt` file can be imported via the same picker.
+- **In-App Import (Runtime)**: If a model is missing or invalid while Camera & Vision is enabled, a card with **"Import model (.tflite)"** appears in the Now tab (the same button is in Settings → AI models). Pick a `.tflite` file; the app detects detector vs. classifier by file name (`*classifier*` / `*state*` → Stage 2, otherwise Stage 1), validates the TFLite input/output contract and only then replaces the stored model. Invalid files are rejected with a message and never overwrite a working model. A `labels.txt` file can be imported via the same picker.
 - **Build-Time Assets**: Place the model files (and optionally `labels.txt`) into `app/src/main/assets/` before compiling.
 
 ### Getting Started
 
 1. Open the project in Android Studio (JDK 17 required) or run `./gradlew assembleDebug` (Gradle 8.9 wrapper, Android Gradle Plugin 8.7.3).
 2. Build and install on an Android device running Android 8.0 (API 26) or higher.
-3. Grant Camera, Location (precise for GPS speed) and Notification permissions when prompted.
+3. Grant Location (precise for GPS speed) and Notification permissions when prompted. Camera permission is not requested at startup: Camera & Vision is off by default and the app opens on the open-data map; the Camera permission prompt appears only when you choose to enable Camera & Vision.
 
 ## Architecture Highlights
 
@@ -110,7 +110,7 @@ Build the debug APK:
 ./gradlew assembleDebug
 ```
 
-The unit test suite (91 tests) covers the YOLO output parser (all supported layouts, NMS, label normalization), Stage-2 soft-max/state mapping, hazard analysis & HSV fallback, temporal smoothing, G-Force math and calibration reference, alert cooldowns, iVRI parsing/intersection persistence, Room queries, ViewModel/vision flow, RTSP URL parsing/timeouts, the vision toggle and all open-data parsers (DATEX II, matrix signs, travel times, Wegkenmerken signs, Overpass cameras/EV, RDW garages & zone WKT, Open-Meteo weather/road risk, PDOK, OSRM, speed-limit resolution, alert engine).
+The unit test suite (91 tests) covers the YOLO output parser (all supported layouts, NMS, label normalization), Stage-2 soft-max/state mapping, hazard analysis & HSV fallback, temporal smoothing, G-Force math and calibration reference, alert cooldowns, iVRI parsing/intersection persistence, Room queries, ViewModel/vision flow, RTSP URL parsing/timeouts, Camera & Vision being off by default with toggle behaviour and all open-data parsers (DATEX II, matrix signs, travel times, Wegkenmerken signs, Overpass cameras/EV, RDW garages & zone WKT, Open-Meteo weather/road risk, PDOK, OSRM, speed-limit resolution, alert engine).
 
 ## Disclaimer
 

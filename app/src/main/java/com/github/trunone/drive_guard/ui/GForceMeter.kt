@@ -46,11 +46,11 @@ fun GForceMeterCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xDD111827)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xE61A2438)),
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .width(280.dp)
-            .border(1.dp, Color(0xFF374151), RoundedCornerShape(16.dp))
+            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
     ) {
         Column(
             modifier = Modifier.padding(12.dp)

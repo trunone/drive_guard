@@ -300,17 +300,18 @@ class OsmMapView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
 
     private fun drawMarker(canvas: Canvas, x: Float, y: Float, m: MapMarker) {
-        val radius = 15f * density
         if (m.kind == MarkerKind.SPEED_SIGN) {
+            val radius = 12f * density
             canvas.drawCircle(x, y, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-            signRingPaint.strokeWidth = 4.5f * density
-            canvas.drawCircle(x, y, radius - 2f * density, signRingPaint)
+            signRingPaint.strokeWidth = 3.5f * density
+            canvas.drawCircle(x, y, radius - 1.5f * density, signRingPaint)
             markerText.color = Color.BLACK
-            markerText.textSize = 15f * density
+            markerText.textSize = 12f * density
             val baseline = y - (markerText.descent() + markerText.ascent()) / 2f
             canvas.drawText(m.label.take(3), x, baseline, markerText)
             return
         }
+        val radius = 13f * density
         val (color, glyph) = when (m.kind) {
             MarkerKind.CAMERA -> Color.parseColor("#EC4899") to "📷"
             MarkerKind.AVERAGE_SPEED -> Color.parseColor("#A855F7") to "📷"
@@ -330,7 +331,7 @@ class OsmMapView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         canvas.drawCircle(x, y, radius, markerFill)
         canvas.drawCircle(x, y, radius, markerStroke)
         markerText.color = Color.WHITE
-        markerText.textSize = 15f * density
+        markerText.textSize = 12.5f * density
         val baseline = y - (markerText.descent() + markerText.ascent()) / 2f
         canvas.drawText(glyph, x, baseline, markerText)
     }

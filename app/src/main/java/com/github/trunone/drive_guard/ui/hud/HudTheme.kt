@@ -7,12 +7,18 @@ import com.github.trunone.drive_guard.ui.map.MarkerKind
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** Single dark palette for the whole HUD: one cyan accent, semantic status colours, soft surfaces. */
 object HudColors {
     val Bg = Color(0xFF0B1220)
-    val Glass = Color(0xE6141B2D)
-    val GlassSoft = Color(0xCC0F172A)
+    val Glass = Color(0xF2141B2D)
+    val GlassSoft = Color(0xE60F172A)
+    val Sheet = Color(0xF7141B2D)
+    val Card = Color(0xFF1A2438)
     val Chip = Color(0xFF1E293B)
-    val Border = Color(0x33FFFFFF)
+    val Border = Color(0x26FFFFFF)
+    val Divider = Color(0x1AFFFFFF)
+    val Scrim = Color(0xB3000000)
+    val OnAccent = Color(0xFF06121F)
     val Accent = Color(0xFF38BDF8)
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFF94A3B8)
