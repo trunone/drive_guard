@@ -14,6 +14,14 @@ android {
         versionCode = 1
         versionName = "0.1"
     }
+    buildTypes {
+        release {
+            // Signed with the debug key so the release build is installable for local testing/sideloading.
+            // Replace with your own release keystore before distributing.
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+        }
+    }
     buildFeatures {
         viewBinding = true
         compose = true
