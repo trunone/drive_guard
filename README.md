@@ -1,9 +1,30 @@
 # DriveGuard – Real-Time Driver Hazard & Traffic Signal Detection
 
-DriveGuard (`com.github.trunone.drive_guard`) is an Android application written in Kotlin designed for real-time driver assistance, hazard detection, and intelligent traffic signal monitoring.
+DriveGuard (`com.github.trunone.drive_guard`) is an Android application written in Kotlin designed for real-time driver assistance, hazard detection, and intelligent traffic signal monitoring. It combines on-device computer vision, iVRI MQTT traffic signals and **keyless open data** (NDW, OpenStreetMap, RDW, Open-Meteo, PDOK, OSRM) in a redesigned, map-first driver HUD.
 
 ## Key Features
 
+- **Redesigned Compose HUD**: A single adaptive HUD over the camera or an OpenStreetMap map stage:
+  - **Top bar**: large speed readout + posted speed-limit sign (resolved from NDW A1 signs and temporary speed limits), Vision status and weather chip.
+  - **Alert banner**: combined vision hazards and open-data proximity alerts (speed camera, accident, jam, roadworks, closure, obstruction, temporary limit, overspeed, road weather) with spoken TTS alerts.
+  - **Map mode** (`🗺️` button): pan/pinch-zoom OSM tile map with user arrow, route polyline and destination pin, plus colored markers for every loaded source.
+  - **Drive strip**: glanceable traffic-light (iVRI/vision) state, G-Force summary and open-data freshness.
+  - **Bottom sheet with feature tabs** (tap a chip):
+    - **Now** – weather card + hourly forecast + road-weather risk, current limit & its sources, active alerts, nearest traffic events, per-source status/attribution.
+    - **Traffic** – NDW events (accidents, jams with queue length, obstructions, roadworks, closures, temporary speed limits, hard-shoulder running, detours), active matrix signs, biggest NDW travel-time delays.
+    - **Cameras** – OSM fixed speed cameras and average-speed enforcement sections with distances.
+    - **Parking & EV** – current RDW parking zone (name, usage, regulation), nearest RDW parking garages/locations, OSM EV charging stations.
+    - **Route** – PDOK place search, OSRM route calculation (distance, duration, ETA, turn-by-turn steps), route drawn on the map.
+    - **Drive** – full iVRI/vision traffic-light dashboard and G-Force meter.
+  - **Settings overlay**: Vision AI toggle, camera/RTSP source switch with URL input, model status & import, hazard/cooldown sliders, G-Force controls, per-source open-data toggles, "Refresh all data", attribution/licenses.
+- **Open Data Layer** (all keyless, loaded in the background with per-source status and configurable refresh intervals):
+  - **NDW Open Data Portaal** – DATEX II v3 `actueel_beeld` (incidents, jams, obstructions, roadworks, closures, temp limits, hard shoulder), `tijdelijke_verkeersmaatregelen_maximum_snelheden`, `tijdelijke_verkeersmaatregelen_afsluitingen`, `Matrixsignaalinformatie` (latest state per matrix sign) and `reistijden_meetgegevens` / `traveltime` (top travel-time delays, streamed SAX parsing of the 56–60 MB XML).
+  - **NDW Wegkenmerken** – A1 speed-limit traffic signs around the driver (bounding box query).
+  - **OpenStreetMap / Overpass** – fixed speed cameras, average-speed/zone enforcement relations and EV charging stations (with power/capacity), plus OSM raster map tiles (cached in memory & on disk).
+  - **RDW Open Data Parkeren (CC0)** – parking garages/locations with coordinates, and paid-parking zone polygons (WKT) joined with area names, usage purposes and regulations (cached for 7 days).
+  - **Open-Meteo** – current weather, hourly precipitation probability/temperature and road-weather risk hints (ice, fog, heavy rain, gusts, thunderstorms).
+  - **PDOK Locatieserver + OSRM** – Dutch place search and open route planning.
+  - Alerts are proximity-aware and rate-limited per type (e.g. speed camera 120 s, accident 180 s, overspeed 30 s); nearest 8 km cameras/2.2 km EV chargers are refreshed on movement or every 5 minutes.
 - **Dual-Source Video Feed**: Standard device camera feeds via CameraX as well as live RTSP video streams (with bounded watchdog/retry handling and a single error report when the stream stays unavailable).
 - **Two-Stage Traffic Light Vision Pipeline** (wired into the live camera/RTSP analysis loop):
   - **Stage 1 Object Detection**: `yolov8n_traffic_detector.tflite` (LiteRT/TFLite) detects traffic lights, vehicles (car, truck, bus, motorcycle), pedestrians, cyclists, and stop signs. Raw YOLOv8 heads (`[1, 4+C, N]` / `[1, N, 4+C]`), NMS exports (`[1, N, 6]`) and legacy single-class `[1, N, 5]` outputs are supported, including non-maximum suppression and class-label mapping. FLOAT32 and UINT8 inputs are supported.
@@ -38,11 +59,26 @@ Optional **`labels.txt`**: one class name per line in model class-id order. If a
 
 ## Architecture Highlights
 
-- **`com.github.trunone.drive_guard`**: Base package containing `MainActivity` HUD integration, `HazardDetector` (label mapping), `HazardAnalyzer`, `AlertManager`, `OverlayView`, `RtspCameraManager`, `RtspUtils`, `SpeedProvider`.
+- **`com.github.trunone.drive_guard`**: Base package containing `MainActivity` (camera/RTSP/models/alerts glue + HUD state) , `HazardDetector` (label mapping), `HazardAnalyzer`, `AlertManager`, `OverlayView`, `RtspCameraManager`, `RtspUtils`, `SpeedProvider`.
+- **`opendata/`**: `OpenDataController` (refresh loops, movement triggers, routing, destination search), `OpenDataModels`, `OpenDataHttp` (gzip-aware HTTPS + form POST), `DatexParser` (streaming SAX DATEX II), `NdwMatrixSignsClient`, `NdwTravelTimeClient`, `NdwTrafficSignsClient`, `OverpassClient`, `RdwParkingClient` (+ `RdwParkingZoneIndex` WKT point-in-polygon), `OpenMeteoClient`, `PdokGeocoder`, `OsrmClient`, `SpeedLimitResolver`, `OpenDataAlertEngine`, `GeoUtils`.
 - **`vision/`**: `StageOneDetector`, `YoloOutputParser` (pure, unit-tested output parser/NMS), `StageTwoClassifier`, `TemporalSmoothingDispatcher`, `TrafficLightVisionPipeline`, `TfliteModelLoader` (loading + model validation).
-- **`sensor/` & `ui/`**: `GForceSensorManager`, Jetpack Compose HUD dashboards (`GForceMeterCard`, `TrafficLightDashboard`, `TrafficLightViewModel`), bounding box overlay.
+- **`sensor/` & `ui/`**: `GForceSensorManager`; `ui/hud/` (new Compose HUD: `DriveGuardHud`, panels, settings, theme), `ui/map/OsmMapView` (Web Mercator raster tile map with gestures, markers, route, tile cache), `GForceMeterCard`, `TrafficLightDashboard`, `TrafficLightViewModel`, bounding box overlay.
 - **`mqtt/` & `data/`**: `MqttBrokerManager` (TLS, single exponential-backoff reconnect loop, bounded-concurrency ingestion), `iVriPayloadParser`, Room database (`AppDatabase`, `TrafficLightDao`, entities) and repository.
 - **`service/`**: Foreground `LocationTrackingService` for GPS updates and region-boundary evaluations. Region tiles (`nl/vri/tile_<lat>_<lng>`) drive the MQTT topic filter `<tile>/+/#`; adjust `RegionBoundaryEvaluator` / `updateRegionSubscription` if your iVRI feed uses a different topic hierarchy.
+
+## Open data sources & licences
+
+| Source | Used for | Licence / attribution |
+|---|---|---|
+| [NDW Open Data Portaal](https://opendata.ndw.nu/) | `actueel_beeld`, temp speed limits, temp closures, `Matrixsignaalinformatie`, `reistijden_meetgegevens` / `traveltime` | Open data – check NDW conditions per dataset |
+| [NDW Wegkenmerken](https://wegkenmerken.ndw.nu/) | A1 speed-limit traffic signs (bbox query) | Open data |
+| [OpenStreetMap](https://www.openstreetmap.org/) (Overpass + tiles) | Speed cameras, average-speed checks, EV chargers, map tiles | © OpenStreetMap contributors, ODbL |
+| [RDW Open Data Parkeren](https://opendata.rdw.nl/) | Parking garages/locations, parking zones, usage & regulations | CC0 |
+| [Open-Meteo](https://open-meteo.com/) | Current weather, hourly forecast, road-weather risk | CC BY 4.0 |
+| [PDOK Locatieserver](https://api.pdok.nl/) | Place/address search | Open data |
+| [OSRM demo server](https://project-osrm.org/) | Route distance/duration/geometry/steps | Public demo (usage limits; configurable base URL) |
+
+All sources are requested on demand from the device without API keys; the OSM tile endpoint requires a valid User-Agent (`DriveGuard/0.1 ...`) and tile caching is enabled.
 
 ### Example iVRI payloads
 
@@ -74,7 +110,7 @@ Build the debug APK:
 ./gradlew assembleDebug
 ```
 
-The unit test suite covers the YOLO output parser (all supported layouts, NMS, label normalization), Stage-2 soft-max/state mapping, hazard analysis & HSV fallback, temporal smoothing, G-Force math and calibration reference, alert cooldowns, iVRI parsing/intersection persistence, Room queries, ViewModel/vision flow, RTSP URL parsing/timeouts and the vision toggle.
+The unit test suite (91 tests) covers the YOLO output parser (all supported layouts, NMS, label normalization), Stage-2 soft-max/state mapping, hazard analysis & HSV fallback, temporal smoothing, G-Force math and calibration reference, alert cooldowns, iVRI parsing/intersection persistence, Room queries, ViewModel/vision flow, RTSP URL parsing/timeouts, the vision toggle and all open-data parsers (DATEX II, matrix signs, travel times, Wegkenmerken signs, Overpass cameras/EV, RDW garages & zone WKT, Open-Meteo weather/road risk, PDOK, OSRM, speed-limit resolution, alert engine).
 
 ## Disclaimer
 

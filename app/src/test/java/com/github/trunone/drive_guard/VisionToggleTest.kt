@@ -2,20 +2,34 @@ package com.github.trunone.drive_guard
 
 import android.content.pm.ActivityInfo
 import android.view.View
-import androidx.appcompat.widget.SwitchCompat
 import androidx.compose.ui.platform.ComposeView
 import androidx.test.core.app.ApplicationProvider
-import org.junit.Assert.*
+import com.github.trunone.drive_guard.opendata.OpenDataController
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
-
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class VisionToggleTest {
+
+    @Before
+    fun disableNetwork() {
+        OpenDataController.networkDisabledForTests = true
+    }
+
+    @After
+    fun enableNetwork() {
+        OpenDataController.networkDisabledForTests = false
+    }
 
     @Test
     fun testOverlayViewClearAndShow() {
@@ -49,22 +63,20 @@ class VisionToggleTest {
         activity.setTheme(R.style.Theme_DriveGuard)
         controller.create().start().resume()
 
-        val toggleSwitch = activity.findViewById<SwitchCompat>(R.id.toggleVisionSwitch)
         val previewView = activity.findViewById<View>(R.id.preview)
         val rtspPreviewView = activity.findViewById<View>(R.id.rtspPreview)
         val overlayView = activity.findViewById<View>(R.id.overlay)
-        val composeDashboard = activity.findViewById<ComposeView>(R.id.trafficLightComposeView)
+        val hudCompose = activity.findViewById<ComposeView>(R.id.hudComposeView)
 
-        assertNotNull(toggleSwitch)
         assertNotNull(previewView)
         assertNotNull(rtspPreviewView)
         assertNotNull(overlayView)
-        assertNotNull(composeDashboard)
+        assertNotNull(hudCompose)
 
         assertTrue(activity.isVisionEnabled)
 
         // Toggle Vision OFF
-        toggleSwitch.isChecked = false
+        activity.setVisionEnabled(false)
 
         assertFalse(activity.isVisionEnabled)
         assertEquals(View.GONE, previewView.visibility)
@@ -72,7 +84,7 @@ class VisionToggleTest {
         assertEquals(View.GONE, overlayView.visibility)
 
         // Toggle Vision back ON
-        toggleSwitch.isChecked = true
+        activity.setVisionEnabled(true)
 
         assertTrue(activity.isVisionEnabled)
         assertEquals(View.VISIBLE, previewView.visibility)

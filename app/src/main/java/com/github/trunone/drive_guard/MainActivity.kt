@@ -7,14 +7,12 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
+import android.location.Location
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
-import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
-import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -30,18 +28,21 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.trunone.drive_guard.data.AppDatabase
 import com.github.trunone.drive_guard.data.TrafficLightRepository
 import com.github.trunone.drive_guard.databinding.ActivityMainBinding
+import com.github.trunone.drive_guard.opendata.OpenDataAlertEngine
+import com.github.trunone.drive_guard.opendata.OpenDataConfig
+import com.github.trunone.drive_guard.opendata.OpenDataController
 import com.github.trunone.drive_guard.sensor.GForceSensorManager
 import com.github.trunone.drive_guard.service.LocationTrackingService
-import com.github.trunone.drive_guard.ui.GForceMeterCard
-import com.github.trunone.drive_guard.ui.TrafficLightDashboard
 import com.github.trunone.drive_guard.ui.TrafficLightViewModel
+import com.github.trunone.drive_guard.ui.hud.DriveGuardHud
+import com.github.trunone.drive_guard.ui.hud.HudActions
+import com.github.trunone.drive_guard.ui.hud.HudUiState
+import com.github.trunone.drive_guard.ui.hud.ThresholdValues
 import com.github.trunone.drive_guard.vision.StageOneDetector
 import com.github.trunone.drive_guard.vision.StageTwoClassifier
 import com.github.trunone.drive_guard.vision.TfliteModelLoader
@@ -49,6 +50,9 @@ import com.github.trunone.drive_guard.vision.TrafficLightVisionPipeline
 import com.github.trunone.drive_guard.vision.TrafficLightVisionResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -67,6 +71,14 @@ private const val KEY_CRIT_TTC = "crit_ttc_s"
 private const val KEY_CRIT_COOLDOWN = "crit_cooldown_ms"
 private const val KEY_WARN_COOLDOWN = "warn_cooldown_ms"
 private const val KEY_INFO_COOLDOWN = "info_cooldown_ms"
+private const val KEY_OD_TRAFFIC = "od_traffic"
+private const val KEY_OD_MATRIX = "od_matrix"
+private const val KEY_OD_TRAVEL = "od_travel"
+private const val KEY_OD_SIGNS = "od_signs"
+private const val KEY_OD_CAMERAS = "od_cameras"
+private const val KEY_OD_EV = "od_ev"
+private const val KEY_OD_PARKING = "od_parking"
+private const val KEY_OD_WEATHER = "od_weather"
 
 class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
@@ -74,6 +86,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var speed: SpeedProvider
     private lateinit var gForceManager: GForceSensorManager
     private lateinit var prefs: SharedPreferences
+    private lateinit var openDataController: OpenDataController
+    private lateinit var trafficViewModel: TrafficLightViewModel
     private var detector: HazardDetector? = null
     private var visionPipeline: TrafficLightVisionPipeline? = null
     private val analyzer = HazardAnalyzer()
@@ -83,13 +97,24 @@ class MainActivity : AppCompatActivity() {
     private var speedStarted = false
 
     var isVisionEnabled = true
+        private set
     private var isRtspMode = false
     private var rtspConnected = false
     private var rtspManager: RtspCameraManager? = null
+    private var gForceEnabled = true
+    private var rtspUrl = DEFAULT_RTSP_URL
+    private var openDataConfig = OpenDataConfig()
 
     private val visionFlow = MutableSharedFlow<TrafficLightVisionResult>(replay = 1, extraBufferCapacity = 16)
     private var visionForwardJob: Job? = null
     private var modelLoadError: String? = null
+
+    private val hudState = MutableStateFlow(HudUiState())
+    private val alertEngine = OpenDataAlertEngine()
+    @Volatile
+    private var latestVisionHazards: List<Hazard> = emptyList()
+    private var lastFpsPublishedAt = 0L
+    private var lastLocation: Location? = null
 
     private val modelPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { importModelFile(it) }
@@ -101,9 +126,10 @@ class MainActivity : AppCompatActivity() {
 
     private val cameraPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
+            hudState.update { it.copy(cameraMessage = null) }
             if (isVisionEnabled && !isRtspMode) startCamera()
         } else {
-            b.status.text = "Camera permission denied"
+            hudState.update { it.copy(cameraMessage = "Camera permission denied") }
         }
     }
 
@@ -116,15 +142,25 @@ class MainActivity : AppCompatActivity() {
         alerts = AlertManager(this)
         speed = SpeedProvider(this)
         gForceManager = GForceSensorManager(this)
+        openDataController = OpenDataController(this)
         loadPersistedSettings()
-        setupThresholdSliders()
-        setupRtspControls()
-        setupVisionToggle()
-        setupDrawerControls()
-        setupModelManagement()
+        hudState.value = HudUiState(
+            visionEnabled = isVisionEnabled,
+            rtspMode = isRtspMode,
+            rtspConnected = false,
+            rtspUrl = rtspUrl,
+            gForceEnabled = gForceEnabled,
+            thresholds = currentThresholds(),
+            openDataConfig = openDataConfig
+        )
+        setupRtspManager()
         setupTrafficDashboard()
-        setupGForceMeter()
+        setupHud()
+        observeLocationAndData()
+        applyVisionUi(isVisionEnabled)
         tryInitializeModels()
+        openDataController.setConfig(openDataConfig)
+        openDataController.start()
         requestMissingPermissionsOrStart()
     }
 
@@ -132,15 +168,249 @@ class MainActivity : AppCompatActivity() {
     // Persistence
     // ---------------------------------------------------------------------------------------------
 
+    private fun currentThresholds() = ThresholdValues(
+        safeHeadwayS = analyzer.safeHeadwayS,
+        critHeadwayS = analyzer.critHeadwayS,
+        critTtcS = analyzer.critTtcS,
+        critCooldownS = (alerts.critCooldownMs / 1000L).toInt(),
+        warnCooldownS = (alerts.warnCooldownMs / 1000L).toInt(),
+        infoCooldownS = (alerts.infoCooldownMs / 1000L).toInt()
+    )
+
     private fun loadPersistedSettings() {
         isVisionEnabled = prefs.getBoolean(KEY_VISION_ENABLED, true)
         isRtspMode = prefs.getBoolean(KEY_RTSP_MODE, false)
+        gForceEnabled = prefs.getBoolean(KEY_GFORCE_ENABLED, true)
+        rtspUrl = prefs.getString(KEY_RTSP_URL, DEFAULT_RTSP_URL) ?: DEFAULT_RTSP_URL
         analyzer.safeHeadwayS = prefs.getFloat(KEY_SAFE_HEADWAY, analyzer.safeHeadwayS)
         analyzer.critHeadwayS = prefs.getFloat(KEY_CRIT_HEADWAY, analyzer.critHeadwayS)
         analyzer.critTtcS = prefs.getFloat(KEY_CRIT_TTC, analyzer.critTtcS)
         alerts.critCooldownMs = prefs.getLong(KEY_CRIT_COOLDOWN, alerts.critCooldownMs)
         alerts.warnCooldownMs = prefs.getLong(KEY_WARN_COOLDOWN, alerts.warnCooldownMs)
         alerts.infoCooldownMs = prefs.getLong(KEY_INFO_COOLDOWN, alerts.infoCooldownMs)
+        openDataConfig = OpenDataConfig(
+            trafficEnabled = prefs.getBoolean(KEY_OD_TRAFFIC, true),
+            matrixSignsEnabled = prefs.getBoolean(KEY_OD_MATRIX, true),
+            travelTimesEnabled = prefs.getBoolean(KEY_OD_TRAVEL, true),
+            speedSignsEnabled = prefs.getBoolean(KEY_OD_SIGNS, true),
+            speedCamerasEnabled = prefs.getBoolean(KEY_OD_CAMERAS, true),
+            evChargersEnabled = prefs.getBoolean(KEY_OD_EV, true),
+            parkingEnabled = prefs.getBoolean(KEY_OD_PARKING, true),
+            weatherEnabled = prefs.getBoolean(KEY_OD_WEATHER, true)
+        )
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // HUD wiring
+    // ---------------------------------------------------------------------------------------------
+
+    private fun setupTrafficDashboard() {
+        val db = AppDatabase.getInstance(applicationContext)
+        val repository = TrafficLightRepository(db.trafficLightDao())
+        trafficViewModel = TrafficLightViewModel(repository, visionFlow = visionFlow)
+    }
+
+    private fun setupHud() {
+        val actions = HudActions(
+            setVisionEnabled = ::setVisionEnabled,
+            setRtspMode = ::setRtspMode,
+            updateRtspUrl = { url ->
+                rtspUrl = url
+                hudState.update { it.copy(rtspUrl = url) }
+            },
+            setRtspConnected = ::setRtspConnected,
+            setGForceEnabled = ::setGForceEnabled,
+            importModel = { modelPickerLauncher.launch(arrayOf("*/*")) },
+            calibrateGForce = { gForceManager.calibrateForwardOrientation() },
+            resetGForcePeaks = { gForceManager.resetPeaks() },
+            setThresholds = ::applyThresholds,
+            setOpenDataConfig = ::applyOpenDataConfig,
+            refreshOpenData = {
+                openDataController.refreshNow()
+                toast("Refreshing open data…")
+            },
+            searchDestination = { openDataController.searchDestination(it) },
+            selectPlace = { openDataController.selectPlace(it) },
+            clearRoute = { openDataController.clearRoute() },
+            retryRoute = { openDataController.retryRoute() }
+        )
+        b.hudComposeView.setContent {
+            DriveGuardHud(
+                hudStateFlow = hudState,
+                openDataFlow = openDataController.state,
+                gForceFlow = gForceManager.gForceData,
+                trafficLightViewModel = trafficViewModel,
+                actions = actions
+            )
+        }
+    }
+
+    private fun observeLocationAndData() {
+        lifecycleScope.launch {
+            LocationTrackingService.locationFlow.filterNotNull().collect { loc -> onLocationUpdate(loc) }
+        }
+        lifecycleScope.launch {
+            openDataController.state.collect { refreshAlerts() }
+        }
+    }
+
+    private fun onLocationUpdate(loc: Location) {
+        lastLocation = loc
+        val speedMps = if (loc.hasSpeed()) loc.speed else speed.current
+        openDataController.onLocation(loc.latitude, loc.longitude, speedMps, loc.bearing, loc.hasBearing())
+    }
+
+    /** Recomputes the combined alert list (vision hazards + open-data proximity alerts) and speaks new ones. */
+    private fun refreshAlerts() {
+        val snap = openDataController.state.value
+        val combined = (latestVisionHazards + alertEngine.activeAlerts(snap))
+            .sortedByDescending { it.severity.ordinal }
+        if (hudState.value.activeAlerts != combined) {
+            hudState.update { it.copy(activeAlerts = combined) }
+        }
+        val fresh = alertEngine.newAlerts(snap, SystemClock.elapsedRealtime())
+        if (fresh.isNotEmpty()) alerts.handle(fresh)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Settings actions
+    // ---------------------------------------------------------------------------------------------
+
+    private fun applyThresholds(t: ThresholdValues) {
+        analyzer.safeHeadwayS = t.safeHeadwayS
+        analyzer.critHeadwayS = t.critHeadwayS
+        analyzer.critTtcS = t.critTtcS
+        alerts.critCooldownMs = t.critCooldownS * 1000L
+        alerts.warnCooldownMs = t.warnCooldownS * 1000L
+        alerts.infoCooldownMs = t.infoCooldownS * 1000L
+        prefs.edit()
+            .putFloat(KEY_SAFE_HEADWAY, t.safeHeadwayS)
+            .putFloat(KEY_CRIT_HEADWAY, t.critHeadwayS)
+            .putFloat(KEY_CRIT_TTC, t.critTtcS)
+            .putLong(KEY_CRIT_COOLDOWN, alerts.critCooldownMs)
+            .putLong(KEY_WARN_COOLDOWN, alerts.warnCooldownMs)
+            .putLong(KEY_INFO_COOLDOWN, alerts.infoCooldownMs)
+            .apply()
+        hudState.update { it.copy(thresholds = t) }
+    }
+
+    private fun applyOpenDataConfig(cfg: OpenDataConfig) {
+        openDataConfig = cfg
+        prefs.edit()
+            .putBoolean(KEY_OD_TRAFFIC, cfg.trafficEnabled)
+            .putBoolean(KEY_OD_MATRIX, cfg.matrixSignsEnabled)
+            .putBoolean(KEY_OD_TRAVEL, cfg.travelTimesEnabled)
+            .putBoolean(KEY_OD_SIGNS, cfg.speedSignsEnabled)
+            .putBoolean(KEY_OD_CAMERAS, cfg.speedCamerasEnabled)
+            .putBoolean(KEY_OD_EV, cfg.evChargersEnabled)
+            .putBoolean(KEY_OD_PARKING, cfg.parkingEnabled)
+            .putBoolean(KEY_OD_WEATHER, cfg.weatherEnabled)
+            .apply()
+        openDataController.setConfig(cfg)
+        hudState.update { it.copy(openDataConfig = cfg) }
+    }
+
+    private fun setGForceEnabled(enabled: Boolean) {
+        gForceEnabled = enabled
+        prefs.edit().putBoolean(KEY_GFORCE_ENABLED, enabled).apply()
+        hudState.update { it.copy(gForceEnabled = enabled) }
+    }
+
+    internal fun setVisionEnabled(enabled: Boolean) {
+        if (isVisionEnabled == enabled) return
+        isVisionEnabled = enabled
+        prefs.edit().putBoolean(KEY_VISION_ENABLED, enabled).apply()
+        hudState.update { it.copy(visionEnabled = enabled, cameraMessage = if (enabled) it.cameraMessage else null) }
+        applyVisionUi(enabled)
+        if (enabled) {
+            if (isRtspMode) {
+                if (rtspConnected) {
+                    val parsed = RtspUtils.parseRtspUrl(rtspUrl)
+                    if (parsed != null) rtspManager?.start(parsed)
+                }
+            } else {
+                ensureCameraOrRequest()
+            }
+        } else {
+            latestVisionHazards = emptyList()
+            refreshAlerts()
+        }
+    }
+
+    private fun applyVisionUi(enabled: Boolean) {
+        if (!enabled) {
+            b.overlay.clear()
+            b.overlay.visibility = View.GONE
+            b.preview.visibility = View.GONE
+            b.rtspPreview.visibility = View.GONE
+            stopCameraX()
+            rtspManager?.stop()
+        } else {
+            b.overlay.visibility = View.VISIBLE
+            if (isRtspMode) {
+                b.preview.visibility = View.GONE
+                b.rtspPreview.visibility = View.VISIBLE
+            } else {
+                b.rtspPreview.visibility = View.GONE
+                b.preview.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun setRtspMode(mode: Boolean) {
+        if (isRtspMode == mode) return
+        isRtspMode = mode
+        prefs.edit().putBoolean(KEY_RTSP_MODE, mode).apply()
+        hudState.update { it.copy(rtspMode = mode) }
+        if (mode) {
+            b.preview.visibility = View.GONE
+            if (isVisionEnabled) b.rtspPreview.visibility = View.VISIBLE
+            stopCameraX()
+        } else {
+            b.rtspPreview.visibility = View.GONE
+            rtspManager?.stop()
+            rtspConnected = false
+            hudState.update { it.copy(rtspConnected = false) }
+            if (isVisionEnabled) {
+                b.preview.visibility = View.VISIBLE
+                ensureCameraOrRequest()
+            }
+        }
+    }
+
+    private fun setRtspConnected(connect: Boolean) {
+        if (connect) {
+            val parsed = RtspUtils.parseRtspUrl(rtspUrl)
+            if (parsed == null) {
+                toast("Invalid RTSP URL/port. Format: host:port/path")
+                return
+            }
+            rtspUrl = parsed
+            prefs.edit().putString(KEY_RTSP_URL, parsed).apply()
+            rtspConnected = true
+            hudState.update { it.copy(rtspConnected = true, rtspUrl = parsed, cameraMessage = null) }
+            if (!isRtspMode) setRtspMode(true)
+            if (isVisionEnabled) rtspManager?.start(parsed)
+        } else {
+            rtspManager?.stop()
+            rtspConnected = false
+            hudState.update { it.copy(rtspConnected = false) }
+        }
+    }
+
+    private fun setupRtspManager() {
+        rtspManager = RtspCameraManager(
+            textureView = b.rtspPreview,
+            executorService = exec,
+            onFrameAvailable = ::processRtspFrame,
+            onError = { errMsg ->
+                runOnUiThread {
+                    rtspConnected = false
+                    hudState.update { it.copy(rtspConnected = false, cameraMessage = errMsg) }
+                    toast(errMsg)
+                }
+            }
+        )
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -191,7 +461,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (coarseGranted) startLocationService()
         if (!isRtspMode && isVisionEnabled) {
-            if (cameraGranted) startCamera() else b.status.text = "Camera permission required"
+            if (cameraGranted) startCamera()
+            else hudState.update { it.copy(cameraMessage = "Camera permission required") }
         }
     }
 
@@ -215,12 +486,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (hasCoarseLocation() || hasFineLocation()) startLocationService()
-        // (Re)start the camera for this activity instance: after a configuration change or process
-        // recreation while backgrounded no permission callback fires, so onResume must bind it.
         if (isVisionEnabled && !isRtspMode) {
-            if (hasCameraPermission()) startCamera() else if (b.status.text.isNullOrEmpty()) b.status.text = "Camera permission required"
+            if (hasCameraPermission()) startCamera()
+            else if (hudState.value.cameraMessage.isNullOrEmpty()) hudState.update { it.copy(cameraMessage = "Camera permission required") }
         }
-        updateModelBanner()
     }
 
     override fun onPause() {
@@ -239,9 +508,9 @@ class MainActivity : AppCompatActivity() {
             speedStarted = false
         }
         alerts.shutdown()
+        openDataController.shutdown()
         visionForwardJob?.cancel()
         visionForwardJob = null
-        // Close native interpreters after any in-flight frame has finished on the analysis thread.
         exec.execute {
             try {
                 visionPipeline?.close()
@@ -252,27 +521,15 @@ class MainActivity : AppCompatActivity() {
         detector = null
         analyzer.visionPipeline = null
         exec.shutdown()
-        // Swiping the app away from recents finishes the activity: stop background GPS/MQTT tracking.
-        // Configuration changes keep the foreground service alive for the recreated activity.
         if (isFinishing && !isChangingConfigurations) {
             stopService(Intent(this, LocationTrackingService::class.java))
         }
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Model management
+    // Models
     // ---------------------------------------------------------------------------------------------
 
-    private fun setupModelManagement() {
-        b.btnImportModelBanner.setOnClickListener {
-            modelPickerLauncher.launch(arrayOf("*/*"))
-        }
-        b.btnImportModelSettings.setOnClickListener {
-            modelPickerLauncher.launch(arrayOf("*/*"))
-        }
-    }
-
-    /** Loads (or reloads) both TFLite models and wires the 2-stage pipeline into the analyzer and HUD. */
     private fun tryInitializeModels() {
         visionForwardJob?.cancel()
         visionForwardJob = null
@@ -307,38 +564,12 @@ class MainActivity : AppCompatActivity() {
             analyzer.visionPipeline = null
         }
 
-        updateModelBanner()
+        val ready = detector != null && visionPipeline != null
+        hudState.update { it.copy(modelsReady = ready, modelError = modelLoadError) }
         forwardVisionResults()
+        refreshAlerts()
     }
 
-    private fun updateModelBanner() {
-        val missing = detector == null || visionPipeline == null
-        if (missing) {
-            if (isVisionEnabled) {
-                val reason = modelLoadError?.let { " — $it" } ?: ""
-                b.banner.text = "Models missing: import ${StageOneDetector.DEFAULT_MODEL_NAME} and " +
-                    "${StageTwoClassifier.DEFAULT_MODEL_NAME} in Settings$reason"
-                b.btnImportModelBanner.visibility = View.VISIBLE
-                // Center the setup banner so the HUD control switches at the top stay visible.
-                setBannerGravity(Gravity.CENTER)
-                b.bannerCard.visibility = View.VISIBLE
-            }
-        } else {
-            b.bannerCard.visibility = View.GONE
-            b.btnImportModelBanner.visibility = View.GONE
-        }
-    }
-
-    /** Model-setup banners sit in the centre; hazard alerts keep the upstream top-centre position. */
-    private fun setBannerGravity(gravity: Int) {
-        val lp = b.bannerCard.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (lp.gravity != gravity) {
-            lp.gravity = gravity
-            b.bannerCard.layoutParams = lp
-        }
-    }
-
-    /** Forwards pipeline results (emitted on the analysis thread) into the dashboard's flow. */
     private fun forwardVisionResults() {
         visionForwardJob?.cancel()
         val pipeline = visionPipeline ?: return
@@ -446,255 +677,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // UI setup
+    // Camera / video pipeline
     // ---------------------------------------------------------------------------------------------
-
-    private fun setupTrafficDashboard() {
-        val db = AppDatabase.getInstance(applicationContext)
-        val repository = TrafficLightRepository(db.trafficLightDao())
-        val viewModel = TrafficLightViewModel(repository, visionFlow = visionFlow)
-        b.trafficLightComposeView.setContent {
-            TrafficLightDashboard(viewModel = viewModel)
-        }
-    }
-
-    private fun setupGForceMeter() {
-        b.gForceComposeView.setContent {
-            val data by gForceManager.gForceData.collectAsState()
-            GForceMeterCard(
-                data = data,
-                onCalibrate = { gForceManager.calibrateForwardOrientation() },
-                onResetPeaks = { gForceManager.resetPeaks() }
-            )
-        }
-
-        val gForceEnabled = prefs.getBoolean(KEY_GFORCE_ENABLED, true)
-        b.toggleGForceSwitch.isChecked = gForceEnabled
-        b.gForceComposeView.visibility = if (gForceEnabled) View.VISIBLE else View.GONE
-        b.toggleGForceSwitch.setOnCheckedChangeListener { _, isChecked ->
-            b.gForceComposeView.visibility = if (isChecked) View.VISIBLE else View.GONE
-            prefs.edit().putBoolean(KEY_GFORCE_ENABLED, isChecked).apply()
-        }
-    }
-
-    private fun setupDrawerControls() {
-        b.btnToggleSettings.setOnClickListener {
-            val isVisible = b.thresholdsScrollView.visibility == View.VISIBLE
-            b.thresholdsScrollView.visibility = if (isVisible) View.GONE else View.VISIBLE
-        }
-    }
-
-    private fun setupVisionToggle() {
-        b.toggleVisionSwitch.isChecked = isVisionEnabled
-        applyVisionEnabledUi(isVisionEnabled)
-        b.toggleVisionSwitch.setOnCheckedChangeListener { _, isChecked ->
-            isVisionEnabled = isChecked
-            prefs.edit().putBoolean(KEY_VISION_ENABLED, isChecked).apply()
-            applyVisionEnabledUi(isChecked)
-            if (isChecked) {
-                if (isRtspMode) {
-                    if (rtspConnected) {
-                        val parsedUrl = RtspUtils.parseRtspUrl(b.rtspUrlInput.text.toString())
-                        if (parsedUrl != null) rtspManager?.start(parsedUrl)
-                    }
-                } else {
-                    ensureCameraOrRequest()
-                }
-                updateModelBanner()
-            }
-        }
-    }
-
-    private fun applyVisionEnabledUi(enabled: Boolean) {
-        if (!enabled) {
-            b.overlay.clear()
-            b.overlay.visibility = View.GONE
-            b.preview.visibility = View.GONE
-            b.rtspPreview.visibility = View.GONE
-            b.bannerCard.visibility = View.GONE
-            stopCameraX()
-            rtspManager?.stop()
-            b.status.text = "Vision functions disabled"
-        } else {
-            b.overlay.visibility = View.VISIBLE
-            b.status.text = ""
-            if (isRtspMode) {
-                b.preview.visibility = View.GONE
-                b.rtspPreview.visibility = View.VISIBLE
-            } else {
-                b.rtspPreview.visibility = View.GONE
-                b.preview.visibility = View.VISIBLE
-            }
-        }
-    }
 
     private fun ensureCameraOrRequest() {
         if (!isVisionEnabled || isRtspMode) return
         if (hasCameraPermission()) {
             startCamera()
         } else {
-            b.status.text = "Camera permission required"
+            hudState.update { it.copy(cameraMessage = "Camera permission required") }
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
     }
-
-    private fun setupRtspControls() {
-        val initialUrl = prefs.getString(KEY_RTSP_URL, DEFAULT_RTSP_URL) ?: DEFAULT_RTSP_URL
-        b.rtspUrlInput.setText(initialUrl)
-
-        rtspManager = RtspCameraManager(
-            textureView = b.rtspPreview,
-            executorService = exec,
-            onFrameAvailable = ::processRtspFrame,
-            onError = { errMsg ->
-                runOnUiThread {
-                    rtspConnected = false
-                    b.rtspConnectBtn.text = "Connect"
-                    toast(errMsg)
-                }
-            }
-        )
-
-        // Restore source mode
-        b.toggleSourceBtn.text = if (isRtspMode) "Source: RTSP" else "Source: Camera"
-        b.rtspInputContainer.visibility = if (isRtspMode) View.VISIBLE else View.GONE
-        b.preview.visibility = if (isRtspMode) View.GONE else View.VISIBLE
-        b.rtspPreview.visibility = if (isRtspMode && isVisionEnabled) View.VISIBLE else View.GONE
-        if (isRtspMode) b.status.text = ""
-
-        b.toggleSourceBtn.setOnClickListener {
-            isRtspMode = !isRtspMode
-            prefs.edit().putBoolean(KEY_RTSP_MODE, isRtspMode).apply()
-            b.status.text = ""
-            if (isRtspMode) {
-                b.toggleSourceBtn.text = "Source: RTSP"
-                b.preview.visibility = View.GONE
-                if (isVisionEnabled) {
-                    b.rtspPreview.visibility = View.VISIBLE
-                }
-                b.rtspInputContainer.visibility = View.VISIBLE
-                stopCameraX()
-            } else {
-                b.toggleSourceBtn.text = "Source: Camera"
-                b.rtspPreview.visibility = View.GONE
-                b.rtspInputContainer.visibility = View.GONE
-                rtspManager?.stop()
-                rtspConnected = false
-                b.rtspConnectBtn.text = "Connect"
-                if (isVisionEnabled) {
-                    b.preview.visibility = View.VISIBLE
-                    ensureCameraOrRequest()
-                }
-            }
-        }
-
-        b.rtspConnectBtn.setOnClickListener {
-            if (rtspConnected) {
-                rtspManager?.stop()
-                rtspConnected = false
-                b.rtspConnectBtn.text = "Connect"
-            } else {
-                val input = b.rtspUrlInput.text.toString()
-                val parsedUrl = RtspUtils.parseRtspUrl(input)
-                if (parsedUrl == null) {
-                    toast("Invalid RTSP URL/port. Format: host:port/path")
-                } else {
-                    b.rtspUrlInput.setText(parsedUrl)
-                    prefs.edit().putString(KEY_RTSP_URL, parsedUrl).apply()
-                    rtspConnected = true
-                    b.rtspConnectBtn.text = "Disconnect"
-                    rtspManager?.start(parsedUrl)
-                }
-            }
-        }
-    }
-
-    private fun setupThresholdSliders() {
-        b.safeHeadwaySeek.progress = (analyzer.safeHeadwayS * 10f).toInt()
-        b.safeHeadwayLabel.text = "Safe Headway: %.1fs".format(analyzer.safeHeadwayS)
-        b.safeHeadwaySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val v = progress / 10f
-                analyzer.safeHeadwayS = v
-                b.safeHeadwayLabel.text = "Safe Headway: %.1fs".format(v)
-                prefs.edit().putFloat(KEY_SAFE_HEADWAY, v).apply()
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        b.critHeadwaySeek.progress = (analyzer.critHeadwayS * 10f).toInt()
-        b.critHeadwayLabel.text = "Critical Headway: %.1fs".format(analyzer.critHeadwayS)
-        b.critHeadwaySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val v = progress / 10f
-                analyzer.critHeadwayS = v
-                b.critHeadwayLabel.text = "Critical Headway: %.1fs".format(v)
-                prefs.edit().putFloat(KEY_CRIT_HEADWAY, v).apply()
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        b.critTtcSeek.progress = (analyzer.critTtcS * 10f).toInt()
-        b.critTtcLabel.text = "Critical TTC: %.1fs".format(analyzer.critTtcS)
-        b.critTtcSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val v = progress / 10f
-                analyzer.critTtcS = v
-                b.critTtcLabel.text = "Critical TTC: %.1fs".format(v)
-                prefs.edit().putFloat(KEY_CRIT_TTC, v).apply()
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        b.critCooldownSeek.progress = (alerts.critCooldownMs / 1000L).toInt()
-        b.critCooldownLabel.text = "Crit Cooldown: ${alerts.critCooldownMs / 1000L}s"
-        b.critCooldownSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                alerts.critCooldownMs = progress * 1000L
-                b.critCooldownLabel.text = "Crit Cooldown: ${progress}s"
-                prefs.edit().putLong(KEY_CRIT_COOLDOWN, alerts.critCooldownMs).apply()
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        b.warnCooldownSeek.progress = (alerts.warnCooldownMs / 1000L).toInt()
-        b.warnCooldownLabel.text = "Warn Cooldown: ${alerts.warnCooldownMs / 1000L}s"
-        b.warnCooldownSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                alerts.warnCooldownMs = progress * 1000L
-                b.warnCooldownLabel.text = "Warn Cooldown: ${progress}s"
-                prefs.edit().putLong(KEY_WARN_COOLDOWN, alerts.warnCooldownMs).apply()
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        b.infoCooldownSeek.progress = (alerts.infoCooldownMs / 1000L).toInt()
-        b.infoCooldownLabel.text = "Info Cooldown: ${alerts.infoCooldownMs / 1000L}s"
-        b.infoCooldownSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                alerts.infoCooldownMs = progress * 1000L
-                b.infoCooldownLabel.text = "Info Cooldown: ${progress}s"
-                prefs.edit().putLong(KEY_INFO_COOLDOWN, alerts.infoCooldownMs).apply()
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // Camera / video pipeline
-    // ---------------------------------------------------------------------------------------------
 
     private fun startCamera() {
         if (!isVisionEnabled || isRtspMode || !hasCameraPermission()) return
@@ -720,10 +714,9 @@ class MainActivity : AppCompatActivity() {
                 provider.unbindAll()
                 val cam = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
                 analyzer.hFovDeg = horizontalFov(cam) ?: 66f
-                // Clear a stale permission/availability message from an earlier resume attempt.
-                if (b.status.text.startsWith("Camera ")) b.status.text = ""
+                hudState.update { it.copy(cameraMessage = null) }
             } catch (e: Throwable) {
-                b.status.text = "Camera unavailable: ${e.message ?: e.javaClass.simpleName}"
+                hudState.update { it.copy(cameraMessage = "Camera unavailable: ${e.message ?: e.javaClass.simpleName}") }
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -785,10 +778,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun processBitmap(bmp: Bitmap) {
         if (!isVisionEnabled) {
-            runOnUiThread {
-                b.overlay.clear()
-                if (detector != null && visionPipeline != null) b.bannerCard.visibility = View.GONE
-            }
+            runOnUiThread { b.overlay.clear() }
             return
         }
         val det = detector ?: return
@@ -797,32 +787,25 @@ class MainActivity : AppCompatActivity() {
         val spd = speed.current
         val dets = det.detect(bmp)
         val hazards = analyzer.analyze(bmp, dets, spd, now)
-        alerts.handle(hazards)
         if (lastTs != 0L) fps = 0.9f * fps + 0.1f * (1000f / (now - lastTs).coerceAtLeast(1L))
         lastTs = now
         val res = FrameResult(dets, hazards, bmp.width, bmp.height)
-        runOnUiThread { render(res, spd) }
+        runOnUiThread { render(res) }
     }
 
-    private fun render(res: FrameResult, spd: Float?) {
-        b.overlay.show(res)
-        val top = res.hazards.firstOrNull()
-        if (top == null) {
-            b.bannerCard.visibility = View.GONE
-        } else {
-            setBannerGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-            b.bannerCard.visibility = View.VISIBLE
-            b.banner.text = top.message
-            val bgDrawable = ContextCompat.getDrawable(this, R.drawable.bg_status_pill)?.mutate()
-            val tintColor = when (top.severity) {
-                Severity.CRITICAL -> 0xEEEF4444.toInt()
-                Severity.WARNING -> 0xEEF59E0B.toInt()
-                Severity.INFO -> 0xEE10B981.toInt()
-            }
-            bgDrawable?.setTint(tintColor)
-            b.bannerCard.background = bgDrawable
+    private fun render(res: FrameResult) {
+        if (!isVisionEnabled) {
+            b.overlay.clear()
+            return
         }
-        val kmh = spd?.let { "%.0f km/h".format(it * 3.6f) } ?: "-- km/h"
-        b.status.text = "$kmh  ·  ${"%.0f".format(fps)} fps"
+        b.overlay.show(res)
+        latestVisionHazards = res.hazards
+        if (res.hazards.isNotEmpty()) alerts.handle(res.hazards)
+        refreshAlerts()
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastFpsPublishedAt >= 1500L) {
+            lastFpsPublishedAt = now
+            hudState.update { it.copy(visionFps = fps) }
+        }
     }
 }

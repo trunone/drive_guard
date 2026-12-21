@@ -23,6 +23,7 @@ class AlertManager(ctx: Context) : TextToSpeech.OnInitListener {
      * Cooldown is tracked per (severity, hazard key), so a WARNING for e.g. "gap" can never
      * suppress a CRITICAL "Brake!"-style alert for the same hazard key.
      */
+    @Synchronized
     internal fun shouldAlert(key: String, severity: Severity, nowMs: Long): Boolean {
         val cooldown = when (severity) {
             Severity.CRITICAL -> critCooldownMs
@@ -36,6 +37,7 @@ class AlertManager(ctx: Context) : TextToSpeech.OnInitListener {
         return true
     }
 
+    @Synchronized
     fun handle(hazards: List<Hazard>) {
         val now = SystemClock.elapsedRealtime()
         for (h in hazards) {
