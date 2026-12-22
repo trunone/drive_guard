@@ -112,6 +112,10 @@ Build the debug APK:
 
 The unit test suite (91 tests) covers the YOLO output parser (all supported layouts, NMS, label normalization), Stage-2 soft-max/state mapping, hazard analysis & HSV fallback, temporal smoothing, G-Force math and calibration reference, alert cooldowns, iVRI parsing/intersection persistence, Room queries, ViewModel/vision flow, RTSP URL parsing/timeouts, Camera & Vision being off by default with toggle behaviour and all open-data parsers (DATEX II, matrix signs, travel times, Wegkenmerken signs, Overpass cameras/EV, RDW garages & zone WKT, Open-Meteo weather/road risk, PDOK, OSRM, speed-limit resolution, alert engine).
 
+## License
+
+MIT License — see [LICENSE](LICENSE). © 2026 Jason Wu.
+
 ## Disclaimer
 
 DriveGuard is a research and prototyping platform. Monocular distance estimates and vision classifications are subject to environmental conditions (glare, weather, night conditions). It is not a certified automotive safety system. Always stay attentive while driving.
